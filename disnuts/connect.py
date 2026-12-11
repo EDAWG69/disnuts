@@ -10,12 +10,20 @@
        person's normal browser is unchanged
     4. when that window closes this process exits; the helper sees that and removes the adapter.
 The app window itself never runs as admin.
+
+Mic permission: an app window has no address bar, so a blocked or dismissed mic prompt can't be
+undone the normal way. Before each launch Disnuts clears *blocked* mic/camera decisions (and
+Chrome's "dismissed too often" embargo) from its own browser profile, and while the window is
+open a tiny helper on 127.0.0.1 (random port + random key, passed to the page in the #fragment)
+lets the page's "Reset mic permission" button restart the window with those cleared.
 """
 from __future__ import annotations
 
 import json
 import os
+import secrets
 import socket
+import threading
 import subprocess
 import sys
 import time
@@ -68,14 +76,154 @@ def reachable(url: str, timeout: float = 1.5) -> bool:
         return False
 
 
-def app_url(profile: dict) -> str:
+def app_url(profile: dict, helper: str | None = None) -> str:
     base = profile["server_url"].rstrip("/") + "/"
     login = profile.get("login") or {}
+    frag = []
     if login.get("token"):
-        return base + "#k=" + login["token"]
-    if login.get("invite"):
-        return base + "#i=" + login["invite"] + "&n=" + profile.get("name", "")
-    return base
+        frag.append("k=" + login["token"])
+    elif login.get("invite"):
+        frag += ["i=" + login["invite"], "n=" + profile.get("name", "")]
+    if helper:
+        frag.append("lh=" + helper)
+    return base + ("#" + "&".join(frag) if frag else "")
+
+
+# ---- site permissions in the app window's own browser profile ----------------------------------------
+MEDIA_SETTINGS = ("media_stream_mic", "media_stream_camera")
+BLOCK = 2
+
+
+def clear_blocked_media(profile_dir: Path) -> int:
+    """Forget blocked mic/camera decisions and the prompt embargo in this (Disnuts-only) profile.
+
+    Only works while that browser profile is closed (Chrome rewrites Preferences on exit).
+    Returns how many entries were removed. Allowed decisions are kept."""
+    pref = Path(profile_dir) / "Default" / "Preferences"
+    try:
+        data = json.loads(pref.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    ex = data.get("profile", {}).get("content_settings", {}).get("exceptions", {})
+    if not isinstance(ex, dict):
+        return 0
+    removed = 0
+    for key in MEDIA_SETTINGS:
+        d = ex.get(key)
+        if isinstance(d, dict):
+            for site in [k for k, v in d.items() if isinstance(v, dict) and v.get("setting") == BLOCK]:
+                d.pop(site)
+                removed += 1
+    emb = ex.get("permission_autoblocking_data")
+    if isinstance(emb, dict) and emb:
+        removed += len(emb)
+        ex["permission_autoblocking_data"] = {}
+    if removed:
+        prof = data.setdefault("profile", {})
+        prof["exit_type"] = "Normal"   # no "restore pages?" bubble after a forced restart
+        prof["exited_cleanly"] = True
+        tmp = pref.with_suffix(".disnuts-tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, pref)
+    return removed
+
+
+class LocalHelper:
+    """127.0.0.1-only helper the app window can reach by navigating to it (no fetch, no CORS).
+
+    GET /reset-mic?k=KEY -> remembers the request and answers a page that closes the window;
+    connect() then clears the blocked permissions and opens the window again."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.key = secrets.token_urlsafe(18)
+        self.restart = threading.Event()
+        helper = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                from urllib.parse import parse_qs, urlsplit as us
+                u = us(self.path)
+                ok = u.path == "/reset-mic" and secrets.compare_digest(
+                    (parse_qs(u.query).get("k") or [""])[0], helper.key)
+                if ok:
+                    helper.restart.set()
+                body = (RESTART_PAGE if ok else b"<!doctype html><title>Disnuts</title>Not found.")
+                self.send_response(200 if ok else 404)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def ref(self) -> str:
+        return f"{self.server.server_address[1]}.{self.key}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+RESTART_PAGE = b"""<!doctype html><meta charset="utf-8"><title>Disnuts</title>
+<body style="background:#1b2430;color:#f3f0e7;font:16px Consolas,monospace;display:grid;place-items:center;height:90vh">
+<div>Resetting the mic permission and reopening Disnuts...</div>
+<script>setTimeout(function(){window.close()},300)</script></body>"""
+
+
+def kill_profile_browser(profile_dir: Path):
+    """Last resort if the window didn't close itself: end the browser that uses this profile folder."""
+    if os.name != "nt":
+        return
+    needle = str(profile_dir).replace("'", "''")
+    ps = ("Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' or Name='msedge.exe'\" | "
+          f"Where-Object {{ $_.CommandLine -like '*{needle}*' -and $_.CommandLine -notlike '*--type=*' }} | "
+          "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                   capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def run_window(browser: str, profile: dict, pdir: Path, helper: LocalHelper | None = None,
+               poll: float = 0.5, close_grace: float = 8.0) -> int:
+    """Open the app window and wait for it to close; reopen it when the page asked for a mic reset.
+    Returns how many times it restarted."""
+    restarts = 0
+    while True:
+        clear_blocked_media(pdir)
+        proc = subprocess.Popen(browser_args(browser, app_url(profile, helper.ref if helper else None),
+                                             profile["ca_spki"], pdir))
+        started = time.time()
+        while True:
+            if helper and helper.restart.is_set():
+                break
+            if proc.poll() is not None and time.time() - started > 2 and not browser_running(pdir):
+                break
+            time.sleep(poll)
+        if not (helper and helper.restart.is_set()):
+            return restarts
+        helper.restart.clear()
+        deadline = time.time() + close_grace
+        while time.time() < deadline and (proc.poll() is None or browser_running(pdir)):
+            time.sleep(poll)
+        if proc.poll() is None or browser_running(pdir):
+            kill_profile_browser(pdir)
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            for _ in range(20):
+                if not browser_running(pdir):
+                    break
+                time.sleep(0.5)
+        restarts += 1
+        say("Reopening Disnuts with the mic permission reset.")
 
 
 def find_browser() -> str | None:
@@ -205,11 +353,15 @@ def connect(profile_path: str | None = None, no_browser: bool = False, wait_seco
     pdir = local_dir() / "browser"
     pdir.mkdir(parents=True, exist_ok=True)
     say("Opening Disnuts. Close the Disnuts window to disconnect.")
-    proc = subprocess.Popen(browser_args(browser, app_url(profile), profile["ca_spki"], pdir))
-    proc.wait()
-    time.sleep(2)
-    while browser_running(pdir):   # the first process can hand off to an already-open window
-        time.sleep(2)
+    try:
+        helper = LocalHelper()
+    except OSError:
+        helper = None
+    try:
+        run_window(browser, profile, pdir, helper)
+    finally:
+        if helper:
+            helper.close()
     say("Disconnected.")
     return 0
 
