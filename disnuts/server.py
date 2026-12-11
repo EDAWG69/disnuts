@@ -263,6 +263,8 @@ async def ws_handler(request):
                     await ws.send_json({"type": "joined", "channel": conn.channel})
                 elif kind == "watch":   # web app: every channel + presence + voice roster + walls
                     conn.watch_all = True
+                    await ws.send_json({"type": "hello", "version": __version__,
+                                        "web": app[auth.WEB_KEY].version()})
                     await ws.send_json(presence_msg(app))
                     await ws.send_json(hangout.voice_msg(app))
                 elif kind == "ping":
@@ -281,12 +283,33 @@ async def ws_handler(request):
     return ws
 
 
+async def close_user_sockets(app: web.Application, user_id: int, why: str = "you were logged out"):
+    """Close this user's chat sockets and voice connections (log out everywhere)."""
+    for c in list(app[SOCKETS_KEY]):
+        if c.user_id == user_id:
+            app[SOCKETS_KEY].discard(c)
+            try:
+                await c.ws.send_json({"type": "error", "error": why, "logged_out": True})
+                await c.ws.close()
+            except Exception:
+                pass
+    await hangout.drop_user(app, user_id)
+
+
 async def sweeper(app: web.Application):
-    """Every few seconds: close sockets of kicked users, refresh last_seen."""
+    """Every few seconds: close sockets of kicked users; tell web apps when a web hotfix landed."""
     db = app[DB_KEY]
+    last_web = app[auth.WEB_KEY].version()
     try:
         while True:
             await asyncio.sleep(app[SWEEP_KEY])
+            try:
+                v = app[auth.WEB_KEY].version()
+            except Exception:
+                v = last_web
+            if v != last_web:
+                last_web = v
+                await broadcast_all(app, {"type": "version", "version": __version__, "web": v})
             live = db.user_ids()
             await hangout.drop_kicked(app, live)
             for c in list(app[SOCKETS_KEY]):
@@ -336,7 +359,7 @@ def create_app(cfg: ServerConfig, sweep_seconds: float = 5) -> web.Application:
     app.router.add_get("/api/clips/{id}", download_clip)
     app.router.add_get("/ws", ws_handler)
     hangout.setup(app)
-    auth.setup(app)
+    auth.setup(app, cfg.web_dir)
     app.on_startup.append(_start_bg)
     app.on_cleanup.append(_stop_bg)
     return app
@@ -370,6 +393,8 @@ def run_server(cfg: ServerConfig):
     print(f"Disnuts server {__version__}")
     print(f"  settings: {cfg.path}")
     print(f"  data:     {cfg.data_dir}")
+    if cfg.web_dir and any((cfg.web_dir / n).is_file() for n in auth.WebFiles.NAMES):
+        print(f"  web app:  hotfix files from {cfg.web_dir}")
     print(f"  listening on {cfg.host}:{cfg.port}" + (" (HTTPS, own certificate)" if ctx else " (plain HTTP)")
           + ("  (low CPU priority)" if cfg.low_priority else ""))
     print(f"  friends open: {base_url(cfg)}/")

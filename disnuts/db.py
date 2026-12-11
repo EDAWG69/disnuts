@@ -56,6 +56,11 @@ CREATE TABLE IF NOT EXISTS wall_marks (
     user_id INTEGER NOT NULL,
     data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id INTEGER PRIMARY KEY,
+    data TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS clips (
     id TEXT PRIMARY KEY,
     filename TEXT NOT NULL,
@@ -84,6 +89,11 @@ USER_COLUMNS = {
     "is_admin": "INTEGER NOT NULL DEFAULT 0",
     "theme": "TEXT",
 }
+# columns added in v0.5 (old databases get them on open; old rows keep NULL)
+SESSION_COLUMNS = {
+    "created_at": "REAL",           # when this login started (shown in Settings > Account)
+}
+MAX_SETTINGS_BYTES = 64 * 1024
 
 
 class InviteError(ValueError):
@@ -169,6 +179,10 @@ class DB:
         for col, decl in USER_COLUMNS.items():
             if col not in have:
                 self.conn.execute(f"ALTER TABLE users ADD COLUMN {col} {decl}")
+        have = {r[1] for r in self.conn.execute("PRAGMA table_info(sessions)")}
+        for col, decl in SESSION_COLUMNS.items():
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} {decl}")
         # The first user (the host who made the server) is the admin unless someone already is.
         if not self.conn.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone():
             self.conn.execute("UPDATE users SET is_admin=1 WHERE id=(SELECT MIN(id) FROM users)")
@@ -248,6 +262,7 @@ class DB:
             return False
         self.conn.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
         self.conn.execute("DELETE FROM hangout_codes WHERE user_id=?", (row["id"],))
+        self.conn.execute("DELETE FROM user_settings WHERE user_id=?", (row["id"],))
         return self.conn.execute("DELETE FROM users WHERE id=?", (row["id"],)).rowcount > 0
 
     # ---- accounts: passwords + browser sessions -----------------------------------
@@ -281,8 +296,8 @@ class DB:
         sid = secrets.token_urlsafe(32)
         now = time.time()
         self.conn.execute("DELETE FROM sessions WHERE expires_at<?", (now,))
-        self.conn.execute("INSERT INTO sessions(id_hash, user_id, expires_at) VALUES (?,?,?)",
-                          (sha(sid), user_id, now + days * 86400))
+        self.conn.execute("INSERT INTO sessions(id_hash, user_id, expires_at, created_at) VALUES (?,?,?,?)",
+                          (sha(sid), user_id, now + days * 86400, now))
         return sid
 
     def user_by_session(self, sid: str | None):
@@ -302,6 +317,50 @@ class DB:
 
     def end_other_sessions(self, user_id: int, keep_sid: str | None):
         self.conn.execute("DELETE FROM sessions WHERE user_id=? AND id_hash<>?", (user_id, sha(keep_sid or "")))
+
+    def sessions(self, user_id: int, current_sid: str | None = None) -> list[dict]:
+        """This user's browser logins: a short public id (a prefix of the stored hash), start, expiry."""
+        cur = sha(current_sid) if current_sid else ""
+        rows = self.conn.execute(
+            "SELECT id_hash, created_at, expires_at FROM sessions WHERE user_id=? AND expires_at>? "
+            "ORDER BY COALESCE(created_at, 0) DESC", (user_id, time.time())).fetchall()
+        return [{"id": r["id_hash"][:16], "created_at": r["created_at"], "expires_at": r["expires_at"],
+                 "current": r["id_hash"] == cur} for r in rows]
+
+    def end_session_by_ref(self, user_id: int, ref: str) -> bool:
+        if not re.fullmatch(r"[0-9a-f]{16}", ref or ""):
+            return False
+        return self.conn.execute("DELETE FROM sessions WHERE user_id=? AND substr(id_hash,1,16)=?",
+                                 (user_id, ref)).rowcount > 0
+
+    def end_all_sessions(self, user_id: int):
+        """Log out everywhere: every browser login, and the old command-line/link token stops working."""
+        self.conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        self.conn.execute("DELETE FROM hangout_codes WHERE user_id=?", (user_id,))
+        self.conn.execute("UPDATE users SET token_hash=? WHERE id=?", (sha(secrets.token_urlsafe(32)), user_id))
+
+    # ---- per-user app settings (voice, keybinds, advanced): an opaque JSON object the web app owns ----
+    def settings(self, user_id: int) -> tuple[dict | None, float | None]:
+        r = self.conn.execute("SELECT data, updated_at FROM user_settings WHERE user_id=?", (user_id,)).fetchone()
+        if not r:
+            return None, None
+        try:
+            data = json.loads(r["data"])
+        except ValueError:
+            return None, None
+        return (data if isinstance(data, dict) else None), r["updated_at"]
+
+    def save_settings(self, user_id: int, data: dict) -> float:
+        if not isinstance(data, dict):
+            raise ValueError("settings must be a JSON object")
+        raw = json.dumps(data, separators=(",", ":"))
+        if len(raw.encode("utf-8")) > MAX_SETTINGS_BYTES:
+            raise ValueError("settings are too big")
+        now = time.time()
+        self.conn.execute("INSERT INTO user_settings(user_id, data, updated_at) VALUES (?,?,?) "
+                          "ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
+                          (user_id, raw, now))
+        return now
 
     def set_theme(self, user_id: int, theme: str):
         if theme not in THEMES:

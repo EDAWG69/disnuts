@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import time
@@ -230,6 +231,55 @@ async def set_password(request):
     return resp
 
 
+async def get_settings(request):
+    DB_KEY, _, USER_KEY = _keys()
+    data, updated = request.app[DB_KEY].settings(request[USER_KEY]["id"])
+    return web.json_response({"settings": data, "updated_at": updated})
+
+
+async def put_settings(request):
+    """PUT /api/settings {settings: {...}}: the web app's own settings object, stored as-is for this user."""
+    DB_KEY, _, USER_KEY = _keys()
+    body = await _json(request)
+    try:
+        updated = request.app[DB_KEY].save_settings(request[USER_KEY]["id"], body.get("settings"))
+    except ValueError as e:
+        return err(str(e), 413 if "too big" in str(e) else 400)
+    return web.json_response({"ok": True, "updated_at": updated})
+
+
+async def list_sessions(request):
+    DB_KEY, _, USER_KEY = _keys()
+    return web.json_response({"sessions": request.app[DB_KEY].sessions(request[USER_KEY]["id"],
+                                                                       request.cookies.get(COOKIE))})
+
+
+async def end_session(request):
+    """DELETE /api/sessions/{id}: log out one of your own logins (another device, or this one)."""
+    DB_KEY, _, USER_KEY = _keys()
+    db, u = request.app[DB_KEY], request[USER_KEY]
+    ref = request.match_info["id"]
+    current = [s for s in db.sessions(u["id"], request.cookies.get(COOKIE)) if s["current"]]
+    if not db.end_session_by_ref(u["id"], ref):
+        return err("no such login (already ended?)", 404)
+    resp = web.json_response({"ok": True, "was_current": bool(current and current[0]["id"] == ref)})
+    if current and current[0]["id"] == ref:
+        resp.del_cookie(COOKIE, path="/")
+    return resp
+
+
+async def logout_all(request):
+    """POST /api/logout-all: end every login of this account (all browsers, old links, the CLI key)."""
+    from .server import close_user_sockets
+    DB_KEY, _, USER_KEY = _keys()
+    u = request[USER_KEY]
+    request.app[DB_KEY].end_all_sessions(u["id"])
+    await close_user_sockets(request.app, u["id"])
+    resp = web.json_response({"ok": True})
+    resp.del_cookie(COOKIE, path="/")
+    return resp
+
+
 async def set_theme(request):
     DB_KEY, _, USER_KEY = _keys()
     body = await _json(request)
@@ -385,20 +435,90 @@ STATIC = {"/": ("app.html", "text/html"), "/app.js": ("app.js", "text/javascript
           "/app.css": ("app.css", "text/css")}
 
 
+class WebFiles:
+    """The web app's files: a copy in the hotfix folder (cfg.web_dir) wins over the built-in one, file by file.
+
+    `version()` is a short hash over the files being served; it changes when a hotfix lands, and
+    the web app shows "new version available" when the hash it was loaded with is stale."""
+    NAMES = ("app.html", "app.js", "app.css")
+
+    def __init__(self, override: Path | None):
+        self.override = Path(override) if override else None
+        self._sig = None
+        self._version = ""
+
+    def path(self, fname: str) -> Path:
+        if self.override is not None:
+            p = self.override / fname
+            try:
+                if p.is_file():
+                    return p
+            except OSError:
+                pass
+        return WEB_DIR / fname
+
+    def _signature(self):
+        out = []
+        for n in self.NAMES:
+            p = self.path(n)
+            try:
+                st = p.stat()
+                out.append((str(p), st.st_mtime_ns, st.st_size))
+            except OSError:
+                out.append((str(p), 0, 0))
+        return tuple(out)
+
+    def version(self) -> str:
+        sig = self._signature()
+        if sig != self._sig:
+            h = hashlib.sha256()
+            for n in self.NAMES:
+                try:
+                    h.update(self.path(n).read_bytes())
+                except OSError:
+                    pass
+                h.update(b"\0")
+            self._sig, self._version = sig, h.hexdigest()[:16]
+        return self._version
+
+    def read(self, fname: str) -> bytes:
+        return self.path(fname).read_bytes()
+
+
+WEB_KEY = web.AppKey("web_files", WebFiles)
+VERSION_MARK = b"__DISNUTS_WEB_VERSION__"
+
+
 async def static(request):
     fname, ctype = STATIC[request.path]
+    files = request.app[WEB_KEY]
     headers = dict(SECURITY_HEADERS)
+    body = files.read(fname)
     if ctype == "text/html":
         headers["Content-Security-Policy"] = APP_CSP
-    return web.Response(body=(WEB_DIR / fname).read_bytes(), content_type=ctype, charset="utf-8", headers=headers)
+        body = body.replace(VERSION_MARK, files.version().encode())
+    return web.Response(body=body, content_type=ctype, charset="utf-8", headers=headers)
 
 
-PUBLIC = {"/api/signup", "/api/login", "/api/logout", "/api/session/code"}
+async def web_version(request):
+    """GET /api/version (public): the server program version and the web app files' hash."""
+    from . import __version__
+    return web.json_response({"version": __version__, "web": request.app[WEB_KEY].version()})
 
 
-def setup(app: web.Application):
+PUBLIC = {"/api/signup", "/api/login", "/api/logout", "/api/session/code", "/api/version"}
+
+
+def setup(app: web.Application, web_dir: Path | None = None):
     app[LIMITER_KEY] = LoginLimiter()
+    app[WEB_KEY] = WebFiles(web_dir)
     r = app.router
+    r.add_get("/api/version", web_version)
+    r.add_get("/api/settings", get_settings)
+    r.add_put("/api/settings", put_settings)
+    r.add_get("/api/sessions", list_sessions)
+    r.add_delete("/api/sessions/{id}", end_session)
+    r.add_post("/api/logout-all", logout_all)
     for path in STATIC:
         r.add_get(path, static)
     r.add_post("/api/signup", signup)

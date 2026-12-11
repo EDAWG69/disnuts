@@ -10,6 +10,7 @@ Inside it:
   server.toml   server settings (host only)
   data/         disnuts.db (SQLite) + clips/ (host only)
   client.json   your server address, name and token
+  web/          optional hotfix copies of app.html / app.js / app.css (host only)
 """
 from __future__ import annotations
 
@@ -74,6 +75,12 @@ tls_hosts = []
 # The address friends open, used in links the server prints, e.g. "https://10.8.0.1:7787".
 # Empty = worked out from this machine's addresses.
 public_url = ""
+
+# Hotfix folder for the web app. If app.html, app.js or app.css is in this folder the server
+# serves that copy instead of the one built into the program (each file on its own), and open
+# windows are offered a "new version, reload" prompt when the files change. No restart needed.
+# Empty = the "web" folder next to this file.
+web_dir = ""
 """
 
 
@@ -88,6 +95,7 @@ class ServerConfig:
     tls_hosts: tuple = ()
     public_url: str = ""
     path: Path | None = None
+    web_dir: Path | None = None   # hotfix folder for the web app (None = only the built-in files)
 
     @property
     def tls_dir(self) -> Path:
@@ -123,6 +131,9 @@ def load_server_config(create: bool = True) -> ServerConfig:
     hosts = raw.get("tls_hosts", [])
     cfg.tls_hosts = tuple(str(h) for h in hosts) if isinstance(hosts, list) else ()
     cfg.public_url = str(raw.get("public_url", "") or "").rstrip("/")
+    web = str(raw.get("web_dir", "") or "").strip()
+    web_p = Path(web).expanduser() if web else Path("web")
+    cfg.web_dir = web_p if web_p.is_absolute() else (path.parent / web_p)
     return cfg
 
 

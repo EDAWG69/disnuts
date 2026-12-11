@@ -188,6 +188,19 @@ async def drop_kicked(app, live_ids: set[int]):
                 pass
 
 
+async def drop_user(app, user_id: int):
+    """Log out everywhere: forget this user's voice sessions and close their voice connections."""
+    st = app[HANGOUT_KEY]
+    for k in [k for k, v in st.sessions.items() if v[0] == user_id]:
+        st.sessions.pop(k, None)
+    for p in list(st.peers.values()):
+        if p.user_id == user_id:
+            try:
+                await p.ws.close()
+            except Exception:
+                pass
+
+
 async def close_all(app):
     for p in list(app[HANGOUT_KEY].peers.values()):
         try:
