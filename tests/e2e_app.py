@@ -4,8 +4,11 @@
 
 Starts a throwaway server (temp DISNUTS_HOME, free port), then two browsers:
 sign up, log out / log in, chat both ways, clip upload + inline video, voice call
-between the two (fake mic), screen share, the Hot Lunch theme, a synced stall-wall carving,
-the old-link "set a password" flow, the login rate limit, and a phone-sized layout.
+between the two (fake mic), screen share, settings (devices, push to talk, keybinds, sounds,
+stats, saved on the server), a blocked mic that is granted later, reconnecting after a server
+restart (voice rejoins by itself), the web hotfix "reload" prompt, the Hot Lunch theme,
+a synced stall-wall carving, the old-link "set a password" flow, the login rate limit,
+log out of all devices, and a phone-sized layout.
 """
 from __future__ import annotations
 
@@ -58,18 +61,21 @@ def main():
     env = {**os.environ, "DISNUTS_HOME": str(home), "PYTHONIOENCODING": "utf-8"}
     cmd = [a.server_python, str(ROOT / "run_disnuts.py")]
     serve = cmd + ["serve", "--port", str(port), "--normal-priority"] + ([] if a.https else ["--http"])
-    srv = subprocess.Popen(serve, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+    def start_server():
+        return subprocess.Popen(serve, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+    srv = start_server()
     scheme = "https" if a.https else "http"
     base = f"{scheme}://localhost:{port}"
     ctx_ssl = ssl._create_unverified_context()
     try:
-        for _ in range(150):
-            try:
-                urllib.request.urlopen(base + "/api/health", timeout=1, context=ctx_ssl if a.https else None); break
-            except Exception:
-                time.sleep(0.1)
-        else:
+        def wait_up():
+            for _ in range(150):
+                try:
+                    urllib.request.urlopen(base + "/api/health", timeout=1, context=ctx_ssl if a.https else None); return
+                except Exception:
+                    time.sleep(0.1)
             raise SystemExit("server didn't start:\n" + srv.stdout.read())
+        wait_up()
         step(f"server up at {base} (home {home})")
 
         def invite():
@@ -171,6 +177,141 @@ def main():
             except Exception as e:
                 step(f"  screen share video not seen in headless Chromium ({e.__class__.__name__}); voice still verified")
             pa.screenshot(path=str(shots / "02-voice.png")); pb.screenshot(path=str(shots / "03-voice-viewer.png"))
+            pa.click("#shareBtn")   # stop sharing
+
+            step("settings: devices, saved per user on the server")
+            pa.click("#gearBtn")
+            expect(pa.locator("#setScrim")).to_be_visible()
+            ins = pa.locator("select[data-s=inputDevice] option")
+            expect(ins.first).to_be_attached(timeout=5000)
+            if ins.count() > 1:
+                dev = ins.nth(1).get_attribute("value")
+                pa.select_option("select[data-s=inputDevice]", dev)
+                wait_js(pa, "window.__disnuts.hasMic && window.__disnuts.settings.inputDevice === " + json.dumps(dev), 10000)
+                step(f"  picked input device {ins.nth(1).inner_text()!r}, still connected")
+            outs = pa.locator("select[data-s=outputDevice] option")
+            if outs.count() > 1:
+                odev = outs.nth(1).get_attribute("value")
+                pa.select_option("select[data-s=outputDevice]", odev)
+                wait_js(pa, "window.__disnuts.sinks.length > 0 && window.__disnuts.sinks.every(s => s === " + json.dumps(odev) + ")", 10000)
+                step("  output device applied to every voice (setSinkId)")
+            else:
+                step("  (this browser has one output device: output picker not exercised)")
+            pa.click("#micTestBtn"); wait_js(pa, "parseFloat(document.getElementById('meterBar').style.width) > 0", 8000)
+            pa.click("#micTestBtn")
+            pa.screenshot(path=str(shots / "40-settings-voice.png"))
+            wait_js(pa, "window.__disnuts.settingsSynced", 8000)
+            saved = pa.evaluate("fetch('/api/settings').then(r => r.json())")["settings"]
+            assert saved["inputDevice"] == pa.evaluate("window.__disnuts.settings.inputDevice"), saved
+
+            step("per-person volume (only for me)")
+            pa.locator("[data-pv=bob]").fill("0.4")
+            wait_js(pa, "window.__disnuts.volumes.length > 0 && window.__disnuts.volumes.every(v => Math.abs(v - 0.4) < 0.01)", 5000)
+
+            step("push to talk: mic only sends while the key is held (and the key can be remapped)")
+            pa.click("[data-mode=ptt]")
+            pa.wait_for_timeout(700)
+            assert not pa.evaluate("window.__disnuts.gateOpen"), "PTT gate should be closed"
+            pa.locator("#setBody").click(position={"x": 5, "y": 5})
+            pa.keyboard.down("Backquote"); wait_js(pa, "window.__disnuts.gateOpen", 3000)
+            pa.keyboard.up("Backquote"); wait_js(pa, "!window.__disnuts.gateOpen", 3000)
+            pa.click("[data-bind=ptt]"); pa.keyboard.press("F8")
+            wait_js(pa, "window.__disnuts.settings.keybinds.ptt === 'F8'", 3000)
+            pa.keyboard.down("F8"); wait_js(pa, "window.__disnuts.gateOpen", 3000); pa.keyboard.up("F8")
+            pa.click("[data-bind=ptt]"); pa.mouse.click(400, 400, button="middle")   # mouse buttons work too
+            wait_js(pa, "window.__disnuts.settings.keybinds.ptt === 'Mouse3'", 3000)
+            pa.click("[data-resetbind=ptt]")
+            pa.click("[data-mode=vad]"); wait_js(pa, "window.__disnuts.settings.inputMode === 'vad'", 3000)
+
+            step("keybinds: remap, conflict warning, reset all")
+            pa.click("#setNav [data-sec=keys]")
+            pa.click("[data-bind=mute]"); pa.keyboard.press("Control+Shift+KeyD")
+            expect(pa.locator(".krow.clash")).to_have_count(2)
+            pa.screenshot(path=str(shots / "41-settings-keys.png"))
+            pa.click("[data-bind=chNext]"); pa.keyboard.press("Alt+KeyN")
+            pa.locator("#setX").click()
+            pa.keyboard.press("Alt+KeyN"); expect(pa.locator("#chName")).to_have_text("# clips")
+            pa.keyboard.press("Control+Comma"); expect(pa.locator("#setScrim")).to_be_visible()
+            pa.click("#setNav [data-sec=keys]")
+            pa.once("dialog", lambda d: d.accept()); pa.click("#resetKeys")
+            expect(pa.locator(".krow.clash")).to_have_count(0)
+            pa.click("#setX"); pa.click("[data-ch=general]")
+            pa.keyboard.press("Control+Comma")
+
+            step("sounds: both packs play every event")
+            pa.click("#setNav [data-sec=sounds]")
+            for pack in ("clean", "hotlunch"):
+                pa.select_option("select[data-s='sounds.pack']", pack)
+                for b in pa.locator("[data-preview]").all():
+                    b.click()
+            pa.screenshot(path=str(shots / "42-settings-sounds.png"))
+
+            step("advanced: stats overlay, debug log, account sessions")
+            pa.click("#setNav [data-sec=advanced]")
+            pa.locator("[data-s='adv.statsOverlay']").check(force=True)
+            expect(pa.locator(".tile .stats")).to_contain_text("ping", timeout=8000)
+            assert "voice" in pa.locator("#dbgLog").inner_text()
+            pa.screenshot(path=str(shots / "43-settings-advanced.png"))
+            pa.click("#setNav [data-sec=account]")
+            expect(pa.locator("#sessList")).to_contain_text("This window", timeout=5000)
+            pa.keyboard.press("Escape"); expect(pa.locator("#setScrim")).to_be_hidden()
+
+            step("blocked mic: clear NO MIC state, then a late grant is used (not discarded)")
+            E = browser.new_context(viewport={"width": 1200, "height": 800}, bypass_csp=True)
+            pe = E.new_page()
+            pe.on("pageerror", lambda e: errors.append(f"E: {e}"))
+            # Headless Chromium can't show (or refuse) a real prompt, so: the permission state is real (CDP, same as
+            # Block / Allow in site settings, fires 'change'), and getUserMedia refuses like Chrome does while blocked.
+            E.add_init_script("""(() => { const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+              navigator.mediaDevices.getUserMedia = async (c) => {
+                const st = (await navigator.permissions.query({name: 'microphone'})).state;
+                if (st === 'denied') throw new DOMException('Permission denied', 'NotAllowedError');
+                return real(c); }; })()""")
+            cdp = E.new_cdp_session(pe)
+            ctx_id = cdp.send("Target.getTargetInfo")["targetInfo"]["browserContextId"]
+            def mic_perm(setting):
+                cdp.send("Browser.setPermission", {"permission": {"name": "microphone"}, "setting": setting,
+                                                   "origin": base, "browserContextId": ctx_id})
+            mic_perm("denied")
+            signup(pe, "carol")
+            pe.click("[data-voice=squad]")
+            expect(pe.locator("#micWarn")).to_contain_text("NO MIC", timeout=10000)
+            expect(pe.locator("#micPill")).to_be_visible()
+            st = pe.evaluate("window.__disnuts.micState"); assert st == "blocked", st
+            wait_js(pe, "window.__disnuts.connected === 2", 20000)      # listening works without a mic
+            pe.screenshot(path=str(shots / "44-no-mic.png"))
+            pe.click("#micWarnBtn")
+            expect(pe.locator("#dlgT")).to_have_text("MICROPHONE")
+            pe.screenshot(path=str(shots / "45-mic-help.png"))
+            pe.keyboard.press("Escape")
+            mic_perm("granted")      # a late grant: picked up by itself and sent to everyone already in the call
+            wait_js(pe, "window.__disnuts.hasMic", 10000)
+            expect(pe.locator("#micWarn")).to_be_hidden()
+            wait_js(pa, "document.querySelectorAll('[data-tile] .cap.muted').length === 0", 10000)
+            pe.click("#leaveBtn"); E.close()
+            wait_js(pa, "window.__disnuts.peers === 1", 10000)
+
+            step("server restart: chat and voice reconnect by themselves")
+            srv.terminate(); srv.wait(10)
+            expect(pa.locator("#netBar")).to_be_visible(timeout=10000)
+            wait_js(pa, "window.__disnuts.voiceState === 'reconnecting'", 15000)
+            pa.screenshot(path=str(shots / "46-reconnecting.png"))
+            srv = start_server(); wait_up()
+            for pg in (pa, pb):
+                wait_js(pg, "window.__disnuts.chatSocket === 1 && window.__disnuts.voiceState === 'connected'", 45000)
+                wait_js(pg, "window.__disnuts.connected === 1", 30000)
+            expect(pa.locator("#netBar")).to_be_hidden()
+            pa.fill("#input", "back after the restart"); pa.press("#input", "Enter")
+            expect(pb.locator("#msgs")).to_contain_text("back after the restart", timeout=10000)
+
+            step("web hotfix folder: open windows get a reload prompt, voice rejoins after reload")
+            (home / "web").mkdir(exist_ok=True)
+            (home / "web" / "app.css").write_text((ROOT / "disnuts" / "web" / "app.css").read_text(encoding="utf-8") + "\n/* hotfix */\n", encoding="utf-8")
+            expect(pa.locator("#verBar")).to_be_visible(timeout=15000)
+            pa.click("#verReload")
+            expect(pa.locator("#app")).to_be_visible(timeout=10000)
+            wait_js(pa, "window.__disnuts.inVoice && window.__disnuts.connected === 1", 30000)
+            assert "/* hotfix */" in pa.evaluate("fetch('/app.css').then(r => r.text())")
 
             step("Hot Lunch theme renders (only theme in this build)")
             assert pa.evaluate("document.documentElement.dataset.theme") == "hotlunch"
@@ -191,7 +332,7 @@ def main():
 
             step("host tools: invite + reset password")
             pa.click("#hostBtn")
-            expect(pa.locator(".urow")).to_have_count(2)
+            expect(pa.locator(".urow")).to_have_count(3)   # alice, bob, carol
             pa.once("dialog", lambda d: d.accept())
             pa.click("[data-reset=bob]")
             temp = pa.locator(".secret").inner_text(timeout=5000).strip()
@@ -218,6 +359,17 @@ def main():
             pc.screenshot(path=str(shots / "30-phone.png"))
             pc.click("#menuBtn"); pc.screenshot(path=str(shots / "31-phone-menu.png"))
 
+            step("log out of all devices")
+            pc2 = C.new_page(); pc2.goto(base + "/")
+            expect(pc2.locator("#app")).to_be_visible(timeout=10000)
+            pc.evaluate("window.__disnuts.me.name")
+            pc.click("#menuBtn") if pc.locator("#navScrim").is_visible() else None
+            pc.evaluate("document.getElementById('meGear').click()")
+            pc.click("#setNav [data-sec=account]")
+            pc.once("dialog", lambda d: d.accept()); pc.click("#sLogoutAll")
+            expect(pc.locator("#loginForm")).to_be_visible(timeout=10000)
+            pc2.reload(); expect(pc2.locator("#loginForm")).to_be_visible(timeout=10000)
+
             step("login rate limit")
             D = mk(bypass_csp=True); pd = D.new_page(); pd.goto(base + "/")
             for _ in range(6):
@@ -231,7 +383,8 @@ def main():
             for pg in (pa, pb):
                 if pg.locator("#leaveBtn").is_visible():
                     pg.click("#leaveBtn")
-            bad = [e for e in errors if "favicon" not in e and "status of 401" not in e and "status of 429" not in e]
+            bad = [e for e in errors if "favicon" not in e and "status of 401" not in e and "status of 429" not in e
+                   and "ERR_CONNECTION_REFUSED" not in e]   # the planned server restart
             if bad:
                 print("\n".join(bad))
                 raise SystemExit("page errors")

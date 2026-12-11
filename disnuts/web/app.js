@@ -130,7 +130,9 @@ function boot() {
   var steps = Promise.resolve();
   var k = location.hash.match(/[#&]k=([^&]+)/), t = location.hash.match(/[#&]t=([^&]+)/);
   var inv = location.hash.match(/[#&]i=([^&]+)/), invName = location.hash.match(/[#&]n=([^&]+)/);
-  if (k || t || inv) history.replaceState(null, "", location.pathname);   // never leave secrets in the address bar
+  var lh = location.hash.match(/[#&]lh=([0-9]+\.[A-Za-z0-9_-]+)/);
+  if (lh) { try { sessionStorage.setItem("disnuts-lh", lh[1]); } catch (_) {} }   // the Windows app's mic-reset helper
+  if (k || t || inv || lh) history.replaceState(null, "", location.pathname);   // never leave secrets in the address bar
   if (k) steps = steps.then(function () {
     return api("POST", "/api/session", undefined, { Authorization: "Bearer " + decodeURIComponent(k[1]) })
       .catch(function (e) { toast("That login link doesn't work any more (" + e.message + ")"); });
@@ -187,29 +189,40 @@ function startApp() {
     renderRail();
   }).catch(function () {});
   switchCh("general");
+  loadSettings();
   connect();
   loadWall();
+  var rj = 0; try { rj = +localStorage.getItem("disnuts-rejoin") || 0; localStorage.removeItem("disnuts-rejoin"); } catch (_) {}
+  if (rj && Date.now() - rj < 180000) { dbg("rejoining voice after a restart"); setTimeout(joinVoice, 300); }
 }
 
 function loadMembers() {
   return api("GET", "/api/members").then(function (j) { members = j.members; renderMembers(); renderRail(); }).catch(function () {});
 }
 
-/* ================================================================ LIVE SOCKET */
+/* ================================================================ LIVE SOCKET (auto-reconnects) */
+var BOOT_WEB = (document.querySelector('meta[name="disnuts-web"]') || {}).content || "";
+var sockTries = 0, sockTimer = null, lastSockMsg = 0, netBarT = null, wasDown = false, newVersion = null;
 function connect() {
-  var proto = location.protocol === "https:" ? "wss:" : "ws:";
-  var ws = sock = new WebSocket(proto + "//" + location.host + "/ws");
+  clearTimeout(sockTimer);
+  var ws = sock = new WebSocket(wsBase() + "/ws");
   ws.onopen = function () {
-    sockDelay = 1000;
+    lastSockMsg = Date.now();
     ws.send(JSON.stringify({ type: "watch" }));
+    var again = sockTries > 0 || wasDown;
+    sockTries = 0; sockDelay = 1000; setNetBar(false);
     $("roDot").style.background = ""; $("roHead").textContent = "PRIVATE · OWN SERVER";
+    if (again) { dbg("chat reconnected"); if (wasDown) sfx("reconnected"); }
+    wasDown = false;
     // catch up on anything missed while disconnected
     var list = msgsBy[cur];
     if (list) fetchMessages(cur, list.length ? list[list.length - 1].id : null);
+    Object.keys(msgsBy).forEach(function (ch) { if (ch !== cur) delete msgsBy[ch]; });
     loadWall();
     sendPing();
   };
   ws.onmessage = function (ev) {
+    lastSockMsg = Date.now();
     var m; try { m = JSON.parse(ev.data); } catch (_) { return; }
     if (m.type === "message") onMessage(m.message);
     else if (m.type === "presence") {
@@ -220,22 +233,39 @@ function connect() {
     else if (m.type === "voice") { voiceRoster = m.peers; renderRail(); renderMembers(); updateReadout(); }
     else if (m.type === "wall") wallEvent(m);
     else if (m.type === "pong") { rtt = Math.round(performance.now() - m.t); updateReadout(); }
-    else if (m.type === "error") toast(m.error);
+    else if (m.type === "hello" || m.type === "version") onServerVersion(m);
+    else if (m.type === "error") { toast(m.error); if (m.logged_out) { leaveVoice(true); setTimeout(function () { location.replace("/"); }, 1200); } }
   };
-  ws.onclose = function () {
-    if (sock !== ws) return;
-    sock = null;
-    $("roDot").style.background = "var(--warn)"; $("roHead").textContent = "RECONNECTING…";
-    api("GET", "/api/me").then(function () {
-      setTimeout(connect, sockDelay); sockDelay = Math.min(sockDelay * 2, 15000);
-    }).catch(function (e) {
-      if (e.status === 401) { toast("You were logged out"); setTimeout(function () { location.replace("/"); }, 1200); }
-      else { setTimeout(connect, sockDelay); sockDelay = Math.min(sockDelay * 2, 15000); }
-    });
-  };
+  ws.onclose = function () { if (sock === ws) sockLost(); };
 }
+function sockLost() {
+  var ws = sock; sock = null;
+  if (ws) { ws.onclose = null; try { ws.close(); } catch (_) {} }
+  if (!wasDown) { wasDown = true; dbg("chat connection lost"); }
+  $("roDot").style.background = "var(--warn)"; $("roHead").textContent = "RECONNECTING…";
+  clearTimeout(netBarT); netBarT = setTimeout(function () { if (!sock || sock.readyState !== 1) { setNetBar(true); if (sockTries <= 1) sfx("disconnected"); } }, 1500);
+  var delay = Math.min(15000, 1000 * Math.pow(2, sockTries++)) * (0.75 + Math.random() * 0.5);
+  api("GET", "/api/me").then(function () {
+    sockTimer = setTimeout(connect, delay);
+  }).catch(function (e) {
+    if (e.status === 401) { toast("You were logged out"); leaveVoice(true); setTimeout(function () { location.replace("/"); }, 1200); }
+    else { $("netBarT").textContent = "Can't reach the Disnuts server. Retrying…"; sockTimer = setTimeout(connect, delay); }
+  });
+}
+function setNetBar(on) { clearTimeout(netBarT); $("netBar").hidden = !on; if (!on) $("netBarT").textContent = "Reconnecting to the server…"; }
 function sendPing() { if (sock && sock.readyState === 1) sock.send(JSON.stringify({ type: "ping", t: performance.now() })); }
-setInterval(sendPing, 5000);
+setInterval(function () {
+  if (sock && sock.readyState === 1 && Date.now() - lastSockMsg > 16000) { dbg("chat: no answer for 16 s"); sockLost(); return; }   // dead link that never closed
+  sendPing();
+}, 5000);
+window.addEventListener("online", function () { if (!sock && started) { clearTimeout(sockTimer); connect(); } if (inVoice && voiceState === "reconnecting") { clearTimeout(vRetryTimer); openVoiceSocket(); } });
+function onServerVersion(m) {
+  if (!m.web || !BOOT_WEB || BOOT_WEB.indexOf("__") === 0 || m.web === BOOT_WEB || m.web === newVersion) return;
+  newVersion = m.web; dbg("new web version on the server: " + m.web);
+  $("verBar").hidden = false;
+}
+$("verReload").addEventListener("click", function () { markRejoin(); location.reload(); });
+$("verLater").addEventListener("click", function () { $("verBar").hidden = true; });
 
 /* ================================================================ CHANNELS + CHAT */
 function renderRail() {
@@ -253,7 +283,8 @@ function renderRail() {
     if (!u.mic) flags += I.micOff;
     if (u.name === ME.name && deaf) flags += I.headOff;
     if (u.sharing) flags += '<span class="live">LIVE</span>';
-    h += '<div class="vu"><div class="av ' + avClass(u.name) + '" data-talkname="' + esc(u.name) + '">' + initial(u.name) + "</div>" + esc(u.name) + '<span class="flags">' + flags + "</span></div>";
+    if (S.mutes[nameKey(u.name)] && u.name !== ME.name) flags += '<span class="lm" title="Muted by you">M</span>';
+    h += '<div class="vu" data-vu="' + esc(u.name) + '"' + (u.name === ME.name ? "" : ' title="Volume / mute for you"') + '><div class="av ' + avClass(u.name) + '" data-talkname="' + esc(u.name) + '">' + initial(u.name) + "</div>" + esc(u.name) + '<span class="flags">' + flags + "</span></div>";
   });
   h += "</div>";
   $("chs").innerHTML = h;
@@ -261,6 +292,8 @@ function renderRail() {
   document.documentElement.classList.toggle("in-voice", voiceRoster.length > 0);
 }
 $("chs").addEventListener("click", function (e) {
+  var vu = e.target.closest("[data-vu]");
+  if (vu) { var r = vu.getBoundingClientRect(); openPeerMenu(vu.dataset.vu, r.right + 4, r.top); return; }
   var b = e.target.closest("button"); if (!b) return;
   if (b.dataset.ch) { switchCh(b.dataset.ch); closeNav(); }
   else if (b.dataset.add) {
@@ -301,6 +334,11 @@ function onMessage(m) {
     list.push(m);
   }
   if (m.kind === "clip") loadClipsSummary();
+  if (ME && m.user !== ME.name) {
+    var away = document.hidden || !document.hasFocus() || m.channel !== cur;
+    var mention = new RegExp("@" + ME.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i").test(m.text || "");
+    if (away) sfx(mention ? "mention" : "message");
+  }
   if (m.channel === cur) {
     if (list) appendMsg(m); else fetchMessages(cur, null);
   } else { unread[m.channel] = true; }
@@ -422,136 +460,722 @@ window.addEventListener("drop", function (e) {
   Array.prototype.forEach.call(e.dataTransfer.files, upload);
 });
 
-/* ================================================================ VOICE + SCREEN SHARE
-   Folded in from /hangout: WebRTC mesh straight between browsers over the private network,
-   signaling via /hangout/ws, mic noise gate, quality picker, no echo from shared screen audio. */
-var QUALITY = {
-  "720p30":  { w: 1280, h: 720,  fps: 30, bitrate: 4000000 },
-  "1080p30": { w: 1920, h: 1080, fps: 30, bitrate: 8000000 },
-  "1080p60": { w: 1920, h: 1080, fps: 60, bitrate: 12000000 }
+/* ================================================================ DEBUG LOG (local only: kept in this window's memory, never sent) */
+var LOG = [];
+function dbg(msg) {
+  var d = new Date(), t = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2) + ":" + ("0" + d.getSeconds()).slice(-2);
+  LOG.push(t + "  " + msg); if (LOG.length > 500) LOG.shift();
+  var el = $("dbgLog"); if (el) { el.textContent = LOG.join("\n"); el.scrollTop = el.scrollHeight; }
+}
+
+/* ================================================================ SETTINGS
+   One object per user. Saved on the server (so it follows you to other devices) and in localStorage
+   (so it still works offline / before the server answers). */
+var ACTIONS = [   // [id, label, default combo]. Every app shortcut lives here and can be remapped.
+  ["ptt", "Push to talk (hold)", "Backquote"],
+  ["mute", "Toggle mute", "Ctrl+Shift+KeyM"],
+  ["deafen", "Toggle deafen", "Ctrl+Shift+KeyD"],
+  ["share", "Start / stop screen share", "Ctrl+Shift+KeyS"],
+  ["joinVoice", "Join voice (Squad)", "Alt+KeyV"],
+  ["leave", "Leave voice", "Alt+KeyL"],
+  ["fullscreen", "Fullscreen the stream", "Ctrl+Shift+KeyF"],
+  ["stats", "Show / hide connection stats", ""],
+  ["settings", "Open / close settings", "Ctrl+Comma"],
+  ["focusInput", "Focus the message box", "Ctrl+KeyK"],
+  ["upload", "Upload a clip", "Ctrl+Shift+KeyU"],
+  ["chPrev", "Previous channel", "Alt+ArrowUp"],
+  ["chNext", "Next channel", "Alt+ArrowDown"],
+  ["unreadNext", "Next unread channel", "Alt+Shift+ArrowDown"],
+  ["markRead", "Mark all channels read", "Shift+Escape"],
+  ["carve", "Carve mode (stall walls)", ""]
+];
+for (var ci = 1; ci <= 9; ci++) ACTIONS.push(["ch" + ci, "Jump to channel " + ci, "Alt+Digit" + ci]);
+var SFX_EVENTS = [
+  ["join", "You join voice", true], ["leave", "You leave voice", true], ["peerJoin", "Someone joins", true], ["peerLeave", "Someone leaves", true],
+  ["mute", "Mute", true], ["unmute", "Unmute", true], ["deafen", "Deafen", true], ["undeafen", "Undeafen", true],
+  ["message", "New message (window in the back, or another channel)", true], ["mention", "@mention", true],
+  ["shareStart", "You start sharing", true], ["shareStop", "You stop sharing", true], ["streamStart", "Someone starts streaming", true],
+  ["disconnected", "Disconnected", true], ["reconnected", "Reconnected", true],
+  ["pttPress", "Push-to-talk press", false], ["pttRelease", "Push-to-talk release", false]
+];
+var DEFAULTS = {
+  v: 1,
+  inputDevice: "", outputDevice: "",
+  inputMode: "vad", vadLevel: 0.04, pttRelease: 200,
+  echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+  outVolume: 1, volumes: {}, mutes: {},
+  sounds: { pack: "clean", volume: 0.5, events: {} },
+  keybinds: {},
+  adv: { opusBitrate: 64, stereo: false, fec: true, dtx: false, ptime: 20, vadHold: 350, vadRelease: 180,
+         shareRes: "1080", shareFps: 30, shareBitrate: 8000, codec: "auto", contentHint: "motion",
+         iceFilter: "all", statsOverlay: false }
 };
-var RTC_CONFIG = { iceServers: [] };   // no STUN/TURN: no third parties
-var inVoice = false, vws = null, vsession = null, myId = null;
-var micStream = null, rawMic = null, micOn = true, deaf = false, screenStream = null, audioCtx = null, gateTimer = null;
+ACTIONS.forEach(function (a) { DEFAULTS.keybinds[a[0]] = a[2]; });
+SFX_EVENTS.forEach(function (e) { DEFAULTS.sounds.events[e[0]] = e[2]; });
+var MAPS = { volumes: 1, mutes: 1 };   // free-form maps (keyed by lowercase name)
+
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+function mergeSettings(def, got) {   // keep known keys with the right type; anything else falls back to the default
+  var out = {};
+  got = got && typeof got === "object" && !Array.isArray(got) ? got : {};
+  Object.keys(def).forEach(function (k) {
+    var d = def[k], g = got[k];
+    if (MAPS[k]) {
+      out[k] = {};
+      if (g && typeof g === "object" && !Array.isArray(g)) Object.keys(g).forEach(function (n) { if (typeof g[n] === (k === "mutes" ? "boolean" : "number")) out[k][n.toLowerCase()] = g[n]; });
+    } else if (d && typeof d === "object") out[k] = mergeSettings(d, g);
+    else out[k] = (g !== undefined && typeof g === typeof d) ? g : d;
+  });
+  return out;
+}
+var S = clone(DEFAULTS);
+(function () {   // the old GATE slider's value carries over
+  var old = null; try { old = localStorage.getItem("disnuts-gate"); } catch (_) {}
+  if (old !== null && !isNaN(parseFloat(old))) S.vadLevel = parseFloat(old);
+})();
+function getS(path) { return path.split(".").reduce(function (o, k) { return o == null ? undefined : o[k]; }, S); }
+function defS(path) { return path.split(".").reduce(function (o, k) { return o == null ? undefined : o[k]; }, DEFAULTS); }
+function setS(path, val) {
+  var keys = path.split("."), last = keys.pop(), o = S;
+  keys.forEach(function (k) { o = o[k]; });
+  o[last] = val; saveSettings(); onSettingChanged(path);
+}
+function settingsKey() { return "disnuts-settings:" + (ME ? ME.id : "anon"); }
+var saveT = null, settingsSynced = false;
+function saveSettings() {
+  try { localStorage.setItem(settingsKey(), JSON.stringify(S)); } catch (_) {}
+  clearTimeout(saveT); settingsSynced = false;
+  saveT = setTimeout(function () {
+    var mine = saveT;
+    api("PUT", "/api/settings", { settings: S }).then(function () { if (mine === saveT) settingsSynced = true; })
+      .catch(function (e) { settingsSynced = false; dbg("settings not saved on the server (kept locally): " + e.message); });
+  }, 600);
+}
+function loadSettings() {
+  var local = null; try { local = JSON.parse(localStorage.getItem(settingsKey()) || "null"); } catch (_) {}
+  if (local) S = mergeSettings(DEFAULTS, local);
+  applySettings();
+  return api("GET", "/api/settings").then(function (j) {
+    if (j.settings) { S = mergeSettings(DEFAULTS, j.settings); try { localStorage.setItem(settingsKey(), JSON.stringify(S)); } catch (_) {} settingsSynced = true; }
+    else saveSettings();   // first time on this server: upload what we have
+    applySettings();
+  }).catch(function (e) { dbg("settings: using the local copy (" + e.message + ")"); });
+}
+function applySettings() {
+  renderShortcuts(); syncQualitySelect(); applyAllPeerAudio(); applySfxSink();
+  $("modeLbl").textContent = S.inputMode === "ptt" ? "PUSH TO TALK · " + comboLabel(S.keybinds.ptt) : "VOICE ACTIVITY";
+  if ($("setScrim") && !$("setScrim").hidden) renderSettings();
+}
+function onSettingChanged(path) {
+  if (path === "inputDevice" || path === "echoCancellation" || path === "noiseSuppression" || path === "autoGainControl" || path === "adv.stereo") {
+    if (path === "inputDevice" || path === "adv.stereo") { if (inVoice && micState === "ok") acquireMic(); }
+    else if (rawMic) {
+      var c = {}; c[path] = S[path];
+      rawMic.getAudioTracks().forEach(function (t) { t.applyConstraints(c).catch(function () { acquireMic(); }); });
+    }
+    if (micTest) { stopMicTest(); startMicTest(); }
+  }
+  if (path === "outputDevice" || path === "outVolume" || path.indexOf("volumes") === 0 || path.indexOf("mutes") === 0) { applyAllPeerAudio(); applySfxSink(); if (micTest) micTest.el.volume = Math.min(1, S.outVolume); }
+  if (path.indexOf("adv.share") === 0) syncQualitySelect();
+  if (path === "adv.opusBitrate") peers.forEach(tuneSenders);
+  if (path === "adv.statsOverlay") renderTiles();
+  if (path === "inputMode" || path.indexOf("keybinds") === 0 || path === "vadLevel") {
+    try { localStorage.setItem("disnuts-gate", S.vadLevel); } catch (_) {}
+    applySettings();
+  }
+}
+
+/* ---------------------------------------------------------------- keybinds: combos, mouse buttons, conflicts */
+var MOD_CODES = { ControlLeft: "Ctrl", ControlRight: "Ctrl", ShiftLeft: "Shift", ShiftRight: "Shift", AltLeft: "Alt", AltRight: "Alt", MetaLeft: "Meta", MetaRight: "Meta" };
+var KEY_NAMES = { Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",",
+  Period: ".", Slash: "/", Space: "Space", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", Escape: "Esc",
+  ControlLeft: "Left Ctrl", ControlRight: "Right Ctrl", ShiftLeft: "Left Shift", ShiftRight: "Right Shift", AltLeft: "Left Alt", AltRight: "Right Alt",
+  MetaLeft: "Win", MetaRight: "Right Win", CapsLock: "Caps Lock", Mouse3: "Middle mouse", Mouse4: "Mouse 4 (back)", Mouse5: "Mouse 5 (forward)" };
+var RESERVED = { "Ctrl+KeyW": 1, "Ctrl+KeyT": 1, "Ctrl+KeyN": 1, "Ctrl+Shift+KeyN": 1, "Ctrl+Shift+KeyT": 1, "Ctrl+Shift+KeyW": 1, "Ctrl+Tab": 1,
+  "Ctrl+Shift+Tab": 1, "Ctrl+Shift+KeyI": 1, "Ctrl+Shift+KeyJ": 1, "Ctrl+Shift+KeyC": 1, "F12": 1, "F11": 1, "Alt+F4": 1, "Escape": 1 };
+function keyName(code) {
+  if (KEY_NAMES[code]) return KEY_NAMES[code];
+  var m = /^(Key|Digit)(.)$/.exec(code); if (m) return m[2];
+  m = /^Numpad(.*)$/.exec(code); if (m) return "Num " + m[1];
+  return code;
+}
+function comboLabel(c) { if (!c) return "Not set"; var p = c.split("+"), k = p.pop(); return p.concat([keyName(k)]).join(" + "); }
+function mods(e) { var p = []; if (e.ctrlKey) p.push("Ctrl"); if (e.altKey) p.push("Alt"); if (e.shiftKey) p.push("Shift"); if (e.metaKey) p.push("Meta"); return p; }
+function comboOf(e, key) { return mods(e).concat([key]).join("+"); }
+function mouseKey(e) { return e.button === 1 ? "Mouse3" : e.button === 3 ? "Mouse4" : e.button === 4 ? "Mouse5" : null; }
+function bindParts(c) { var p = (c || "").split("+"); return { key: p.pop(), mods: p }; }
+function actionFor(combo) {
+  for (var i = 0; i < ACTIONS.length; i++) if (ACTIONS[i][0] !== "ptt" && S.keybinds[ACTIONS[i][0]] === combo) return ACTIONS[i][0];
+  return null;
+}
+function pttMatches(e, key) {   // PTT: the key itself, with the bind's modifiers held (extra modifiers are fine while talking)
+  var b = bindParts(S.keybinds.ptt); if (!b.key || b.key !== key) return false;
+  return b.mods.every(function (m) { return (m === "Ctrl" && e.ctrlKey) || (m === "Alt" && e.altKey) || (m === "Shift" && e.shiftKey) || (m === "Meta" && e.metaKey); });
+}
+function conflicts() {
+  var by = {}, out = {};
+  ACTIONS.forEach(function (a) { var c = S.keybinds[a[0]]; if (c) (by[c] = by[c] || []).push(a[0]); });
+  Object.keys(by).forEach(function (c) { if (by[c].length > 1) by[c].forEach(function (id) { out[id] = by[c].filter(function (x) { return x !== id; }); }); });
+  return out;
+}
+function actionLabel(id) { var a = ACTIONS.filter(function (x) { return x[0] === id; })[0]; return a ? a[1] : id; }
+function isTyping(e) { var t = e.target; return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable); }
+
+var capturing = null, capMod = null;   // keybind being recorded in Settings
+function finishCapture(combo) {
+  var id = capturing; capturing = null; capMod = null;
+  if (combo && RESERVED[combo]) { toast("The browser keeps " + comboLabel(combo) + " for itself. Pick another."); renderSettings(); return; }
+  if (combo) setS("keybinds." + id, combo); else renderSettings();
+}
+document.addEventListener("keydown", function (e) {
+  if (!capturing) return;
+  e.preventDefault(); e.stopPropagation();
+  if (e.code === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey) { finishCapture(null); return; }
+  if (MOD_CODES[e.code]) { capMod = e.code; return; }
+  capMod = null; finishCapture(comboOf(e, e.code));
+}, true);
+document.addEventListener("keyup", function (e) {
+  if (!capturing) return;
+  e.preventDefault(); e.stopPropagation();
+  if (capMod && e.code === capMod) finishCapture(capMod);   // a modifier on its own (e.g. Left Alt for push to talk)
+}, true);
+
+function runAction(id) {
+  if (id === "mute") toggleMute();
+  else if (id === "deafen") toggleDeaf();
+  else if (id === "share") { if (inVoice) share(); }
+  else if (id === "joinVoice") joinVoice();
+  else if (id === "leave") leaveVoice(false);
+  else if (id === "fullscreen") { if (watchingId) fullscreen(); }
+  else if (id === "stats") setS("adv.statsOverlay", !S.adv.statsOverlay);
+  else if (id === "settings") { if ($("setScrim").hidden) openSettings(); else closeSettings(); }
+  else if (id === "focusInput") { closeSettings(); $("input").focus(); }
+  else if (id === "upload") $("fileIn").click();
+  else if (id === "chPrev" || id === "chNext") { var i = channelList.indexOf(cur) + (id === "chNext" ? 1 : -1); switchCh(channelList[(i + channelList.length) % channelList.length]); }
+  else if (id === "unreadNext") {
+    var start = channelList.indexOf(cur);
+    for (var k = 1; k <= channelList.length; k++) { var c = channelList[(start + k) % channelList.length]; if (unread[c]) { switchCh(c); return; } }
+    toast("No unread channels");
+  }
+  else if (id === "markRead") { Object.keys(unread).forEach(function (k) { unread[k] = false; }); renderRail(); toast("All channels marked read"); }
+  else if (id === "carve") $("carveTg").click();
+  else if (/^ch\d$/.test(id)) { var n = +id.slice(2) - 1; if (channelList[n]) switchCh(channelList[n]); }
+}
+document.addEventListener("keydown", function (e) {
+  if (capturing || $("app").hidden) return;
+  if (S.inputMode === "ptt" && pttMatches(e, e.code)) { if (!isTyping(e)) e.preventDefault(); if (!e.repeat) pttDown(); return; }
+  if (e.repeat || MOD_CODES[e.code]) return;
+  var id = actionFor(comboOf(e, e.code));
+  if (!id) return;
+  if (isTyping(e) && !(e.ctrlKey || e.altKey || e.metaKey)) return;   // plain keys type text in boxes
+  e.preventDefault(); runAction(id);
+});
+document.addEventListener("keyup", function (e) {
+  if (capturing) return;
+  var b = bindParts(S.keybinds.ptt);
+  if (b.key && e.code === b.key) pttUp();
+});
+window.addEventListener("mousedown", function (e) {
+  var k = mouseKey(e); if (!k) return;
+  if (capturing) { e.preventDefault(); finishCapture(comboOf(e, k)); return; }
+  if (S.inputMode === "ptt" && pttMatches(e, k)) { e.preventDefault(); pttDown(); return; }
+  var id = actionFor(comboOf(e, k)); if (id) { e.preventDefault(); runAction(id); }
+}, true);
+window.addEventListener("mouseup", function (e) {
+  var k = mouseKey(e); if (!k) return;
+  var b = bindParts(S.keybinds.ptt), bound = b.key === k || actionFor(comboOf(e, k));
+  if (bound) e.preventDefault();   // side buttons would otherwise go "back" in the window
+  if (b.key === k) pttUp();
+}, true);
+window.addEventListener("auxclick", function (e) { if (mouseKey(e)) e.preventDefault(); }, true);
+window.addEventListener("blur", function () { if (pttActive) pttUp(); });
+
+var pttActive = false, pttTimer = null;
+function pttDown() { clearTimeout(pttTimer); if (!pttActive) { pttActive = true; if (inVoice) sfx("pttPress"); } }
+function pttUp() {
+  if (!pttActive) return;
+  clearTimeout(pttTimer);
+  pttTimer = setTimeout(function () { pttActive = false; if (inVoice) sfx("pttRelease"); }, S.pttRelease);
+}
+
+function renderShortcuts() {
+  var rows = [["mute", "mute"], ["deafen", "deafen"], ["share", "share"], ["settings", "settings"]];
+  if (S.inputMode === "ptt") rows.unshift(["ptt", "talk"]);
+  var h = "";
+  rows.forEach(function (r) { if (S.keybinds[r[0]]) h += "<dt>" + r[1] + "</dt><dd>" + esc(comboLabel(S.keybinds[r[0]])) + "</dd>"; });
+  h += "<dt>fullscreen</dt><dd>double-click</dd>";
+  $("shortcutsKv").innerHTML = h;
+}
+
+/* ================================================================ SOUNDS: synthesized in code (Web Audio), no audio files */
+var sfxCtx = null, noiseBuf = null;
+function sfxContext() {
+  if (!sfxCtx) { sfxCtx = new AudioContext(); applySfxSink(); }
+  if (sfxCtx.state === "suspended") sfxCtx.resume().catch(function () {});
+  return sfxCtx;
+}
+function applySfxSink() {
+  if (sfxCtx && sfxCtx.setSinkId) sfxCtx.setSinkId(S.outputDevice || "").catch(function () {});
+}
+function envelope(g, t, a, d, peak) {
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(peak, t + a);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
+}
+function synthTone(ctx, out, t, f, dur, o) {
+  o = o || {};
+  var osc = ctx.createOscillator(), g = ctx.createGain(), a = o.a || 0.006;
+  osc.type = o.type || "sine";
+  osc.frequency.setValueAtTime(f, t);
+  if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to, t + (o.glide || dur));
+  if (o.vib) {
+    var lfo = ctx.createOscillator(), lg = ctx.createGain();
+    lfo.frequency.value = o.vib; lg.gain.value = o.depth || f * 0.03; lfo.connect(lg); lg.connect(osc.frequency);
+    lfo.start(t); lfo.stop(t + a + dur + 0.05);
+  }
+  envelope(g, t, a, dur, o.gain || 0.25);
+  osc.connect(g); g.connect(out); osc.start(t); osc.stop(t + a + dur + 0.05);
+}
+function synthNoise(ctx, out, t, dur, o) {
+  o = o || {};
+  if (!noiseBuf || noiseBuf.sampleRate !== ctx.sampleRate) {
+    noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.5), ctx.sampleRate);
+    var d = noiseBuf.getChannelData(0); for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  var src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(), a = o.a || 0.002;
+  src.buffer = noiseBuf;
+  f.type = o.filter || "bandpass"; f.frequency.setValueAtTime(o.f || 2000, t);
+  if (o.fTo) f.frequency.exponentialRampToValueAtTime(o.fTo, t + a + dur);
+  f.Q.value = o.q || 1;
+  envelope(g, t, a, dur, o.gain || 0.25);
+  src.connect(f); f.connect(g); g.connect(out); src.start(t); src.stop(t + a + dur + 0.05);
+}
+var PACKS = {
+  clean: {   // soft chimes: two notes up = on / in, two notes down = off / out
+    join: function (p) { p.t(0, 523.25, 0.08); p.t(0.08, 783.99, 0.13); },
+    leave: function (p) { p.t(0, 783.99, 0.08); p.t(0.08, 523.25, 0.13); },
+    peerJoin: function (p) { p.t(0, 659.25, 0.07, { type: "triangle", gain: 0.2 }); p.t(0.07, 880, 0.11, { type: "triangle", gain: 0.2 }); },
+    peerLeave: function (p) { p.t(0, 880, 0.07, { type: "triangle", gain: 0.2 }); p.t(0.07, 659.25, 0.11, { type: "triangle", gain: 0.2 }); },
+    mute: function (p) { p.t(0, 698.46, 0.05, { gain: 0.18 }); p.t(0.06, 466.16, 0.09, { gain: 0.18 }); },
+    unmute: function (p) { p.t(0, 466.16, 0.05, { gain: 0.18 }); p.t(0.06, 698.46, 0.09, { gain: 0.18 }); },
+    deafen: function (p) { p.t(0, 587.33, 0.05, { gain: 0.18 }); p.t(0.06, 440, 0.05, { gain: 0.18 }); p.t(0.12, 293.66, 0.1, { gain: 0.18 }); },
+    undeafen: function (p) { p.t(0, 293.66, 0.05, { gain: 0.18 }); p.t(0.06, 440, 0.05, { gain: 0.18 }); p.t(0.12, 587.33, 0.1, { gain: 0.18 }); },
+    message: function (p) { p.t(0, 1046.5, 0.12, { gain: 0.14 }); p.t(0, 1568, 0.07, { gain: 0.04 }); },
+    mention: function (p) { p.t(0, 880, 0.06, { gain: 0.2 }); p.t(0.08, 1174.66, 0.13, { gain: 0.2 }); },
+    shareStart: function (p) { [523.25, 659.25, 783.99].forEach(function (f, i) { p.t(i * 0.06, f, 0.09, { type: "triangle", gain: 0.18 }); }); },
+    shareStop: function (p) { [783.99, 659.25, 523.25].forEach(function (f, i) { p.t(i * 0.06, f, 0.09, { type: "triangle", gain: 0.18 }); }); },
+    streamStart: function (p) { p.t(0, 659.25, 0.07, { type: "triangle", gain: 0.2 }); p.t(0.08, 987.77, 0.13, { type: "triangle", gain: 0.2 }); },
+    disconnected: function (p) { p.t(0, 392, 0.09, { type: "triangle", gain: 0.22 }); p.t(0.1, 311.13, 0.14, { type: "triangle", gain: 0.22 }); },
+    reconnected: function (p) { p.t(0, 392, 0.07, { type: "triangle", gain: 0.22 }); p.t(0.08, 587.33, 0.13, { type: "triangle", gain: 0.22 }); },
+    pttPress: function (p) { p.t(0, 1318.5, 0.03, { gain: 0.08 }); },
+    pttRelease: function (p) { p.t(0, 987.77, 0.03, { gain: 0.07 }); }
+  },
+  hotlunch: {   // on theme, still soft: stall latch, squeaky hinge, drip, hand dryer
+    join: function (p) { latch(p, 0, false); latch(p, 0.08, true); },
+    leave: function (p) { latch(p, 0, true); latch(p, 0.08, false); },
+    peerJoin: function (p) { p.t(0, 820, 0.18, { type: "triangle", to: 1250, vib: 26, depth: 28, gain: 0.07, a: 0.03 }); latch(p, 0.17, false); },
+    peerLeave: function (p) { p.t(0, 1250, 0.18, { type: "triangle", to: 820, vib: 26, depth: 28, gain: 0.07, a: 0.03 }); latch(p, 0.17, false); },
+    mute: function (p) { p.n(0, 0.012, { f: 1800, q: 3, gain: 0.28 }); p.t(0, 300, 0.05, { to: 190, gain: 0.14 }); },
+    unmute: function (p) { p.n(0, 0.012, { f: 3000, q: 3, gain: 0.28 }); p.t(0, 190, 0.05, { to: 300, gain: 0.14 }); },
+    deafen: function (p) { p.n(0, 0.11, { filter: "bandpass", f: 1400, fTo: 700, q: 0.8, gain: 0.1, a: 0.02 }); latch(p, 0.12, false); },
+    undeafen: function (p) { p.n(0, 0.11, { filter: "bandpass", f: 700, fTo: 1400, q: 0.8, gain: 0.1, a: 0.02 }); latch(p, 0.12, true); },
+    message: function (p) { drip(p, 0, 1); },
+    mention: function (p) { drip(p, 0, 1); drip(p, 0.11, 1.3); },
+    shareStart: function (p) { p.n(0, 0.2, { filter: "lowpass", f: 300, fTo: 1400, q: 0.7, gain: 0.16, a: 0.04 }); },
+    shareStop: function (p) { p.n(0, 0.2, { filter: "lowpass", f: 1400, fTo: 260, q: 0.7, gain: 0.16, a: 0.03 }); },
+    streamStart: function (p) { p.n(0, 0.14, { filter: "lowpass", f: 400, fTo: 1300, q: 0.7, gain: 0.13, a: 0.03 }); drip(p, 0.13, 1.2); },
+    disconnected: function (p) { p.n(0, 0.2, { filter: "lowpass", f: 700, fTo: 160, gain: 0.16, a: 0.02 }); p.t(0, 180, 0.18, { type: "triangle", to: 95, gain: 0.1 }); },
+    reconnected: function (p) { latch(p, 0, true); drip(p, 0.07, 1.1); },
+    pttPress: function (p) { p.n(0, 0.008, { f: 4200, q: 2, gain: 0.14 }); },
+    pttRelease: function (p) { p.n(0, 0.008, { f: 3000, q: 2, gain: 0.12 }); }
+  }
+};
+function latch(p, dt, high) { p.n(dt, 0.016, { f: high ? 3800 : 2400, q: 2.2, gain: 0.3 }); p.t(dt, high ? 190 : 130, 0.05, { to: high ? 140 : 85, gain: 0.2 }); }
+function drip(p, dt, k) { p.t(dt, 650 * k, 0.09, { to: 1500 * k, glide: 0.045, gain: 0.16, a: 0.004 }); }
+function sfx(ev, force) {
+  var s = S.sounds, pack = PACKS[s.pack];
+  if (!pack || (!force && !s.events[ev]) || !pack[ev]) return;
+  try {
+    var ctx = sfxContext(), out = ctx.createGain(), t0 = ctx.currentTime + 0.01;
+    out.gain.value = Math.max(0, Math.min(1, s.volume)); out.connect(ctx.destination);
+    pack[ev]({ t: function (dt, f, d, o) { synthTone(ctx, out, t0 + dt, f, d, o); }, n: function (dt, d, o) { synthNoise(ctx, out, t0 + dt, d, o); } });
+    setTimeout(function () { out.disconnect(); }, 1500);
+  } catch (e) { dbg("sound failed: " + e.message); }
+}
+
+/* ================================================================ VOICE + SCREEN SHARE
+   WebRTC mesh straight between browsers over the private network, signaling via /hangout/ws.
+   What we send is always the same track: the output of a small Web Audio graph
+   (mic -> gate -> destination). A mic that arrives late, a device switch or push-to-talk only
+   change the graph, never the call, so a late permission grant is used instead of thrown away. */
+var QUALITY = {
+  "720p30":  { res: "720",  fps: 30, bitrate: 4000 },
+  "1080p30": { res: "1080", fps: 30, bitrate: 8000 },
+  "1080p60": { res: "1080", fps: 60, bitrate: 12000 }
+};
+var RES = { "720": [1280, 720], "1080": [1920, 1080], "1440": [2560, 1440], "native": null };
+var inVoice = false, vws = null, vsession = null, myId = null, voiceState = "idle";
+var audioCtx = null, sendDest = null, sendStream = null, gateGain = null, micAn = null, micSrc = null, rawMic = null;
+var micState = "idle", micErr = "", micReq = 0, micAskT = null, micAttachedAt = 0, gateEverOpened = false, quietPeak = 0, quietHint = false;
+var micOn = true, deaf = false, screenStream = null, gateTimer = null, gateOpen = false, lastLoud = 0, lastLevel = 0;
 var peers = new Map(), watchingId = null, voiceStart = 0, clockTimer = null;
-var gateLevel = parseFloat(localStorage.getItem("disnuts-gate") || "0.04");
+var vRetry = 0, vRetryTimer = null, vLastMsg = 0;
 var screenVideo = document.createElement("video");
 screenVideo.autoplay = true; screenVideo.playsInline = true; screenVideo.muted = true;
 screenVideo.addEventListener("dblclick", fullscreen);
-$("gateLvl").value = gateLevel;
-$("gateLvl").addEventListener("input", function () { gateLevel = +this.value; try { localStorage.setItem("disnuts-gate", gateLevel); } catch (_) {} });
 
 var vbuf = new Uint8Array(512);
 function level(an) { an.getByteTimeDomainData(vbuf); var s = 0; for (var i = 0; i < vbuf.length; i++) { var x = (vbuf[i] - 128) / 128; s += x * x; } return Math.sqrt(s / vbuf.length); }
+function wsBase() { return (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host; }
+function stopTracks(st) { if (st) st.getTracks().forEach(function (t) { t.stop(); }); }
+function nameKey(n) { return String(n || "").toLowerCase(); }
 
-function gateMic(raw) {   // only send the mic while you're louder than GATE (all local; nothing measured is sent or saved)
-  var src = audioCtx.createMediaStreamSource(raw);
-  var an = audioCtx.createAnalyser(); an.fftSize = 512; src.connect(an);
-  var gain = audioCtx.createGain(); gain.gain.value = 0;
-  var dest = audioCtx.createMediaStreamDestination();
-  src.connect(gain); gain.connect(dest);
-  var open = false, lastLoud = 0;
-  gateTimer = setInterval(function () {
-    var now = performance.now();
-    if (level(an) > gateLevel) lastLoud = now;
-    var want = gateLevel <= 0 || now - lastLoud < 350;
-    if (want !== open) { open = want; gain.gain.setTargetAtTime(open ? 1 : 0, audioCtx.currentTime, open ? 0.005 : 0.06); }
-  }, 20);
-  meAnalyser = an;
-  return dest.stream;
+function buildSendGraph() {
+  if (sendDest) return;
+  sendDest = audioCtx.createMediaStreamDestination();
+  gateGain = audioCtx.createGain(); gateGain.gain.value = 0; gateGain.connect(sendDest);
+  micAn = audioCtx.createAnalyser(); micAn.fftSize = 512;
+  sendStream = sendDest.stream;
+  gateTimer = setInterval(gateTick, 20);
+}
+function gateTick() {   // all local: nothing measured is sent or saved
+  var now = performance.now(), lvl = micSrc ? level(micAn) : 0, want = false;
+  lastLevel = lvl;
+  if (inVoice && micSrc && micOn && !deaf) {
+    if (S.inputMode === "ptt") want = pttActive;
+    else { if (lvl > S.vadLevel) lastLoud = now; want = S.vadLevel <= 0 || now - lastLoud < S.adv.vadHold; }
+  }
+  if (want !== gateOpen) {
+    gateOpen = want;
+    gateGain.gain.setTargetAtTime(want ? 1 : 0, audioCtx.currentTime, want ? 0.005 : Math.max(0.005, S.adv.vadRelease / 3000));
+  }
+  if (want) gateEverOpened = true;
+  // A quiet mic under the sensitivity line looks like "my mic doesn't work". Say so instead.
+  var q = false;
+  if (inVoice && micSrc && S.inputMode === "vad" && micOn && !deaf && !gateEverOpened) {
+    if (lvl > quietPeak) quietPeak = lvl;
+    q = now - micAttachedAt > 12000 && quietPeak > 0.004 && quietPeak < S.vadLevel;
+  }
+  if (q !== quietHint) { quietHint = q; renderMicWarn(); }
 }
 
 function joinVoice() {
   if (inVoice) return;
-  if (!window.isSecureContext || !navigator.mediaDevices) {
-    toast("Voice needs HTTPS: open Disnuts at its https:// address"); return;
-  }
-  inVoice = true;
+  if (!window.isSecureContext || !navigator.mediaDevices) { toast("Voice needs HTTPS: open Disnuts at its https:// address"); return; }
+  inVoice = true; micOn = true; vRetry = 0;
   audioCtx = audioCtx || new AudioContext();
   audioCtx.resume().catch(function () {});
+  buildSendGraph();
   $("dock").hidden = false; $("stage").classList.add("show");
-  $("dockT").textContent = "Connecting…"; $("meState").textContent = "joining Squad";
+  setVoiceState("connecting");
   renderRail(); renderTiles(); syncCtrls();
-  api("POST", "/api/hangout/session").then(function (j) {
-    vsession = j.session;
-    // If the browser never answers the mic request (prompt ignored), join listen-only after 12 s instead of hanging.
-    var ask = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
-    var late = new Promise(function (_, no) { setTimeout(function () { var e = new Error("no answer"); e.name = "mic request timed out"; no(e); }, 12000); });
-    ask.then(function (raw) { if (!micStream && !inVoice) raw.getTracks().forEach(function (t) { t.stop(); }); }, function () {});
-    return Promise.race([ask, late])
-      .then(function (raw) { rawMic = raw; micStream = gateMic(raw); micStream.getAudioTracks().forEach(function (t) { t.enabled = micOn && !deaf; }); })
-      .catch(function (e) { micStream = null; toast("No microphone (" + e.name + "): you can still listen"); });
-  }).then(function () {
-    if (!inVoice) return;
-    var proto = location.protocol === "https:" ? "wss:" : "ws:";
-    vws = new WebSocket(proto + "//" + location.host + "/hangout/ws?s=" + encodeURIComponent(vsession));
-    vws.onmessage = function (ev) { onVoice(JSON.parse(ev.data)); };
-    vws.onclose = function () { if (vws) { toast("Voice disconnected"); leaveVoice(true); } };
-  }).catch(function (e) { toast("Couldn't join voice: " + e.message); leaveVoice(true); });
+  acquireMic();
+  openVoiceSocket();
+  setTimeout(checkAudioUnlocked, 1200);
 }
+function openVoiceSocket() {
+  clearTimeout(vRetryTimer);
+  if (!inVoice) return;
+  api("POST", "/api/hangout/session").then(function (j) {
+    if (!inVoice) return;
+    vsession = j.session;
+    var ws = vws = new WebSocket(wsBase() + "/hangout/ws?s=" + encodeURIComponent(vsession));
+    ws.onopen = function () { vLastMsg = Date.now(); };
+    ws.onmessage = function (ev) { if (ws !== vws) return; vLastMsg = Date.now(); var m; try { m = JSON.parse(ev.data); } catch (_) { return; } onVoice(m); };
+    ws.onclose = function () { if (ws !== vws) return; vws = null; if (inVoice) voiceLost("voice connection closed"); };
+  }).catch(function (e) {
+    if (!inVoice) return;
+    if (e.status === 401) { leaveVoice(true); return; }
+    voiceLost(e.message);
+  });
+}
+function voiceLost(why) {   // keep the mic and the call UI; drop peers; try again with backoff
+  dbg("voice: " + why);
+  var was = voiceState;
+  Array.from(peers.keys()).forEach(dropPeer); myId = null;
+  setVoiceState("reconnecting");
+  if (was === "connected") sfx("disconnected");
+  var d = Math.min(15000, 1000 * Math.pow(2, vRetry++)) * (0.75 + Math.random() * 0.5);
+  vRetryTimer = setTimeout(openVoiceSocket, d);
+  renderTiles(); updateReadout();
+}
+setInterval(function () {   // voice heartbeat: a silent network drop doesn't always close the socket
+  if (!vws || vws.readyState !== 1) return;
+  if (Date.now() - vLastMsg > 25000) { var s = vws; vws = null; try { s.close(); } catch (_) {} voiceLost("no answer from the server"); return; }
+  vsend({ type: "ping" });
+}, 8000);
 
 function leaveVoice(quiet) {
   if (!inVoice) return;
+  inVoice = false;
+  clearTimeout(vRetryTimer); clearTimeout(micAskT);
   var s = vws; vws = null; if (s && s.readyState <= 1) s.close();
   stopShare(true);
   Array.from(peers.keys()).forEach(dropPeer);
-  [micStream, rawMic].forEach(function (st) { if (st) st.getTracks().forEach(function (t) { t.stop(); }); });
-  if (gateTimer) clearInterval(gateTimer);
-  clearInterval(clockTimer);
-  micStream = rawMic = gateTimer = meAnalyser = null; myId = null; inVoice = false; watchingId = null;
+  stopMic(); micReq++;
+  clearInterval(clockTimer); clockTimer = null; voiceStart = 0;
+  myId = null; watchingId = null; pttActive = false; quietHint = false;
+  micState = "idle"; setVoiceState("idle");
   $("dock").hidden = true; $("stage").classList.remove("show"); $("vTimer").textContent = "00:00";
-  $("meState").textContent = "online";
-  renderRail(); syncCtrls(); updateReadout();
-  if (!quiet) toast("Left Squad");
+  renderRail(); syncCtrls(); updateReadout(); renderMicWarn();
+  if (!quiet) { toast("Left Squad"); sfx("leave"); }
+}
+function setVoiceState(st) {
+  voiceState = st;
+  $("dockT").textContent = st === "connected" ? "Voice connected" : st === "reconnecting" ? "Reconnecting voice…" : "Connecting…";
+  $("dock").classList.toggle("recon", st === "reconnecting");
+  $("meState").textContent = st === "idle" ? "online" : st === "connected" ? "in Squad" : st === "reconnecting" ? "reconnecting" : "joining Squad";
 }
 
+/* ---------------------------------------------------------------- microphone */
+function micConstraints(withDevice) {
+  var a = { echoCancellation: S.echoCancellation, noiseSuppression: S.noiseSuppression, autoGainControl: S.autoGainControl };
+  if (S.adv.stereo) a.channelCount = 2;
+  if (withDevice && S.inputDevice) a.deviceId = { exact: S.inputDevice };
+  return { audio: a, video: false };
+}
+function getMic() {
+  return navigator.mediaDevices.getUserMedia(micConstraints(true)).catch(function (e) {
+    if (S.inputDevice && (e.name === "OverconstrainedError" || e.name === "NotFoundError")) {
+      dbg("the chosen mic is missing; using the default one");
+      return navigator.mediaDevices.getUserMedia(micConstraints(false));
+    }
+    throw e;
+  });
+}
+function permState() {
+  if (!navigator.permissions || !navigator.permissions.query) return Promise.resolve("unknown");
+  return navigator.permissions.query({ name: "microphone" }).then(function (r) { return r.state; }, function () { return "unknown"; });
+}
+function acquireMic() {
+  if (!inVoice) return;
+  var my = ++micReq, t0 = Date.now();
+  setMic("asking");
+  getMic().then(function (raw) {
+    if (my !== micReq || !inVoice) { stopTracks(raw); return; }   // a newer request, or we left: never "discard" a live call's mic
+    attachMic(raw); setMic("ok");
+    var t = raw.getAudioTracks()[0]; dbg("mic ok: " + (t ? t.label : "?"));
+    refreshDevices();
+  }).catch(function (e) {
+    if (my !== micReq || !inVoice) return;
+    var ms = Date.now() - t0;
+    dbg("mic failed: " + e.name + " " + e.message + " (" + ms + " ms)");
+    if (e.name === "NotAllowedError" || e.name === "SecurityError") {
+      permState().then(function (st) {
+        if (my !== micReq) return;
+        // "denied", or refused instantly without a prompt (blocked or "dismissed too often") = blocked
+        setMic(st === "denied" || (ms < 400 && st !== "prompt") ? "blocked" : "dismissed", e.message);
+      });
+    } else if (e.name === "NotFoundError" || e.name === "OverconstrainedError") setMic("nodevice");
+    else if (e.name === "NotReadableError" || e.name === "AbortError") setMic("busy", e.message);
+    else setMic("error", e.name + ": " + e.message);
+  });
+}
+function attachMic(raw) {
+  stopMic();
+  rawMic = raw;
+  micSrc = audioCtx.createMediaStreamSource(raw);
+  micSrc.connect(micAn); micSrc.connect(gateGain);
+  micAttachedAt = performance.now(); gateEverOpened = false; quietPeak = 0;
+  raw.getAudioTracks().forEach(function (t) {
+    t.addEventListener("ended", function () {
+      if (rawMic !== raw || !inVoice) return;
+      dbg("mic track ended (unplugged or turned off)");
+      stopMic(); setMic("nodevice", "Your microphone was unplugged or switched off.");
+    });
+  });
+}
+function stopMic() {
+  if (micSrc) { try { micSrc.disconnect(); } catch (_) {} }
+  stopTracks(rawMic); rawMic = micSrc = null;
+}
+function setMic(st, detail) {
+  micState = st; micErr = detail || "";
+  clearTimeout(micAskT);
+  if (st === "asking") { micAskStarted = performance.now(); micAskT = setTimeout(renderMicWarn, 1500); }   // only nag if the prompt is still open after a moment
+  sendState(); syncCtrls(); renderMicWarn(); renderTiles();
+}
+var MIC_TEXT = {
+  asking: "Waiting for the microphone. Click Allow if the browser asks.",
+  blocked: "NO MIC: Disnuts is blocked from your microphone.",
+  dismissed: "NO MIC: the microphone prompt was closed.",
+  nodevice: "NO MIC: no microphone found.",
+  busy: "NO MIC: the microphone is busy or failed to start.",
+  error: "NO MIC: the microphone failed."
+};
+var MIC_BTN = { asking: "Help", blocked: "Fix", dismissed: "Ask again", nodevice: "Retry", busy: "Retry", error: "Retry" };
+function renderMicWarn() {
+  var st = inVoice ? micState : "idle", w = $("micWarn");
+  var show = inVoice && (MIC_TEXT[st] && (st !== "asking" || micStillAsking()) || (st === "ok" && quietHint));
+  w.hidden = !show; $("micPill").hidden = !(inVoice && st !== "ok" && st !== "asking");
+  if (!show) return;
+  w.className = "micwarn" + (st === "ok" ? " soft" : st === "asking" ? " soft" : "");
+  $("micWarnT").textContent = st === "ok" ? "Your mic is quieter than the voice sensitivity, so nobody hears you." : MIC_TEXT[st] + (micErr && st === "nodevice" ? " " + micErr : "");
+  $("micWarnBtn").textContent = st === "ok" ? "Lower it" : MIC_BTN[st];
+}
+function micStillAsking() { return micState === "asking" && performance.now() - (micAskStarted || 0) > 1400; }
+var micAskStarted = 0;
+function micFix() {
+  if (micState === "ok" && quietHint) { setS("vadLevel", Math.max(0.002, Math.round(quietPeak * 0.6 * 1000) / 1000)); quietHint = false; renderMicWarn(); toast("Voice sensitivity lowered"); return; }
+  if (micState === "blocked" || micState === "asking") openMicHelp();
+  else acquireMic();
+}
+$("micWarnBtn").addEventListener("click", micFix);
+$("micPill").addEventListener("click", openMicHelp);
+if (navigator.permissions && navigator.permissions.query) {
+  navigator.permissions.query({ name: "microphone" }).then(function (p) {
+    p.onchange = function () {
+      dbg("mic permission is now " + p.state);
+      if (p.state === "granted" && inVoice && micState !== "ok") acquireMic();
+      if (p.state === "denied" && inVoice && micState !== "ok") setMic("blocked");
+    };
+  }).catch(function () {});
+}
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+  navigator.mediaDevices.addEventListener("devicechange", function () {
+    dbg("audio devices changed");
+    refreshDevices();
+    if (inVoice && (micState === "nodevice" || micState === "busy")) acquireMic();
+  });
+}
+
+/* the exe's helper (127.0.0.1, random port + key) can restart the window with the mic permission reset */
+function helperRef() { try { return sessionStorage.getItem("disnuts-lh") || localStorage.getItem("disnuts-lh"); } catch (_) { return null; } }
+function resetMicPermission() {
+  var ref = helperRef(), m = ref && /^(\d+)\.(.+)$/.exec(ref);
+  if (!m) return;
+  markRejoin();
+  location.replace("http://127.0.0.1:" + m[1] + "/reset-mic?k=" + encodeURIComponent(m[2]));
+}
+function markRejoin() { if (inVoice) { try { localStorage.setItem("disnuts-rejoin", String(Date.now())); } catch (_) {} } }
+function openMicHelp() {
+  var st = micState, helper = !!helperRef(), h = "";
+  if (st === "blocked") {
+    h += "<p>The browser has <b>blocked</b> Disnuts from your microphone (the prompt was blocked, or closed too many times).</p>";
+    if (helper) h += "<p style=\"margin-top:8px\">Click <b>Reset mic permission</b>: the Disnuts window closes and opens again, asks for the mic once more, and puts you back in voice. Click <b>Allow</b> this time.</p>";
+    else h += "<ol class=\"steps\"><li>In a normal browser tab: click the icon left of the address, set <b>Microphone</b> to <b>Allow</b>, then reload.</li>" +
+      "<li>In the Disnuts app window (no address bar): close it, delete the folder <code>%LOCALAPPDATA%\\Disnuts\\browser</code>, and open Disnuts again. Newer Disnuts apps have a one-click reset here.</li></ol>";
+  } else if (st === "asking") {
+    h += "<p>The browser is asking whether Disnuts may use your microphone. Look for the prompt near the top of the window and click <b>Allow</b>. You're already in voice and can hear everyone; your mic joins the moment you allow it.</p>";
+    if (helper) h += "<p style=\"margin-top:8px\">No prompt anywhere? <b>Reset mic permission</b> reopens the window and asks again.</p>";
+  } else {
+    h += "<p>" + esc(MIC_TEXT[st] || "Microphone problem.") + "</p><ol class=\"steps\"><li>Check the mic is plugged in and picked in <b>Settings &gt; Voice &amp; Audio</b>.</li>" +
+      "<li>Windows: Settings &gt; Privacy &amp; security &gt; Microphone: turn on <b>Microphone access</b> and <b>Let desktop apps access your microphone</b>.</li>" +
+      "<li>Close other apps that may hold the mic, then click <b>Try again</b>.</li></ol>";
+  }
+  openDlg("MICROPHONE", h, '<button class="btn" id="micSet">Settings</button><span class="grow"></span>' +
+    (helper && st !== "nodevice" && st !== "busy" ? '<button class="btn accent" id="micReset">Reset mic permission</button>' : "") +
+    '<button class="btn" id="micRetry">Try again</button>');
+  $("micRetry").onclick = function () { closeDlg(); if (!inVoice) joinVoice(); else acquireMic(); };
+  $("micSet").onclick = function () { closeDlg(); openSettings("voice"); };
+  if ($("micReset")) $("micReset").onclick = resetMicPermission;
+}
+
+/* audio playback can be held back by the browser until a click (e.g. after an automatic rejoin) */
+function checkAudioUnlocked() { $("soundBar").hidden = !(inVoice && audioCtx && audioCtx.state === "suspended"); }
+function unlockAudio() {
+  if (audioCtx) audioCtx.resume().catch(function () {});
+  if (sfxCtx) sfxCtx.resume().catch(function () {});
+  peers.forEach(function (rec) { rec.audioEls.forEach(function (el) { el.play().catch(function () {}); }); });
+  setTimeout(checkAudioUnlocked, 300);
+}
+$("soundOn").addEventListener("click", unlockAudio);
+document.addEventListener("pointerdown", function () { if (!$("soundBar").hidden) unlockAudio(); }, true);
+
+/* ---------------------------------------------------------------- signaling + peers */
 function vsend(o) { if (vws && vws.readyState === 1) vws.send(JSON.stringify(o)); }
-function sendState() { vsend({ type: "state", mic: micOn && !deaf && !!micStream, sharing: !!screenStream, screen_stream: screenStream ? screenStream.id : null }); }
+function sendState() { vsend({ type: "state", mic: micOn && !deaf && micState === "ok", sharing: !!screenStream, screen_stream: screenStream ? screenStream.id : null }); }
 
 function onVoice(msg) {
   if (msg.type === "welcome") {
-    myId = msg.id; voiceStart = Date.now();
-    $("dockT").textContent = "Voice connected"; $("meState").textContent = "in Squad";
-    clockTimer = setInterval(function () { $("vTimer").textContent = ("0" + fmtDur((Date.now() - voiceStart) / 1000)).slice(-5); }, 1000);
+    var again = voiceState === "reconnecting";
+    myId = msg.id; vRetry = 0;
+    setVoiceState("connected");
+    if (!voiceStart) voiceStart = Date.now();
+    if (!clockTimer) clockTimer = setInterval(function () { $("vTimer").textContent = ("0" + fmtDur((Date.now() - voiceStart) / 1000)).slice(-5); }, 1000);
+    sfx(again ? "reconnected" : "join");
+    dbg("voice " + (again ? "reconnected" : "connected") + ", " + msg.peers.length + " here");
     sendState();
     msg.peers.forEach(function (p) { startPeer(getPeer(p.id, p)); });   // newcomer calls everyone already here
     renderTiles(); updateReadout();
-  } else if (msg.type === "peer-joined") { getPeer(msg.peer.id, msg.peer); renderTiles(); }
-  else if (msg.type === "peer-left") { dropPeer(msg.id); renderTiles(); }
+  } else if (msg.type === "peer-joined") { getPeer(msg.peer.id, msg.peer); sfx("peerJoin"); dbg(msg.peer.name + " joined voice"); renderTiles(); }
+  else if (msg.type === "peer-left") { if (peers.has(msg.id)) { sfx("peerLeave"); dbg(peers.get(msg.id).info.name + " left voice"); } dropPeer(msg.id); renderTiles(); }
   else if (msg.type === "state") {
-    var rec = getPeer(msg.peer.id, msg.peer); Object.assign(rec.info, msg.peer);
+    var rec = getPeer(msg.peer.id, msg.peer), was = !!rec.info.sharing;
+    Object.assign(rec.info, msg.peer);
+    if (!was && rec.info.sharing) sfx("streamStart");
     if (!rec.info.sharing && watchingId === rec.id) watchingId = null;
     renderTiles();
   } else if (msg.type === "signal") {
     var r = getPeer(msg.from); if (!r.pc) startPeer(r); onSignal(r, msg.data);
-  } else if (msg.type === "error") toast(msg.error);
+  } else if (msg.type === "error") {
+    toast(msg.error); dbg("voice error: " + msg.error);
+    if (/full/.test(msg.error)) leaveVoice(true);
+  }
 }
 
 function getPeer(id, info) {
   var rec = peers.get(id);
   if (!rec) {
     rec = { id: id, info: info || { id: id, name: "?" }, pc: null, polite: myId < id, makingOffer: false, ignoreOffer: false,
-            streams: new Map(), audioEls: new Map(), analysers: new Map(), screenSenders: [], volume: 1, speaking: false };
+            streams: new Map(), audioEls: new Map(), analysers: new Map(), screenSenders: [], stats: null, prevStats: null };
     peers.set(id, rec);
   } else if (info) Object.assign(rec.info, info);
   return rec;
 }
+function rtcConfig() { return { iceServers: [], bundlePolicy: "max-bundle" }; }   // no STUN/TURN: no third parties
+function candidateAllowed(c) {
+  if (S.adv.iceFilter !== "vpn" || !c || !c.candidate) return true;
+  var host = location.hostname, addr = c.address || (c.candidate.split(" ")[4] || "");
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host) || !/^\d+\.\d+\.\d+\.\d+$/.test(addr)) return true;   // names / mDNS / IPv6: keep
+  return host.split(".").slice(0, 3).join(".") === addr.split(".").slice(0, 3).join(".");
+}
 function startPeer(rec) {
-  var pc = rec.pc = new RTCPeerConnection(RTC_CONFIG);
-  pc.onicecandidate = function (e) { vsend({ type: "signal", to: rec.id, data: { candidate: e.candidate } }); };
+  var pc = rec.pc = new RTCPeerConnection(rtcConfig());
+  pc.onicecandidate = function (e) {
+    if (e.candidate && !candidateAllowed(e.candidate)) { dbg("skipped a non-VPN address for " + rec.info.name); return; }
+    vsend({ type: "signal", to: rec.id, data: { candidate: e.candidate } });
+  };
   pc.onnegotiationneeded = function () {
     rec.makingOffer = true;
     pc.setLocalDescription().then(function () { vsend({ type: "signal", to: rec.id, data: { description: pc.localDescription } }); })
-      .catch(function (e) { console.warn(e); }).then(function () { rec.makingOffer = false; });
+      .catch(function (e) { dbg("offer failed: " + e.message); }).then(function () { rec.makingOffer = false; });
   };
   pc.ontrack = function (e) { onTrack(rec, e); };
   pc.onconnectionstatechange = function () {
+    dbg(rec.info.name + ": " + pc.connectionState);
+    if (pc.connectionState === "connected") tuneSenders(rec);
     if (pc.connectionState === "failed") { toast("Can't reach " + rec.info.name + " directly. Is the VPN on for both of you?"); pc.restartIce(); }
     renderTiles();
   };
-  if (micStream) micStream.getAudioTracks().forEach(function (t) { pc.addTrack(t, micStream); });
-  else pc.addTransceiver("audio", { direction: "recvonly" });
+  pc.addTrack(sendStream.getAudioTracks()[0], sendStream);   // always there, even before (or without) a mic
   if (screenStream) addScreenTo(rec);
+}
+function mungeOpus(sdp) {   // advanced audio options; applied to the remote description, which configures *our* encoder
+  var a = S.adv, m = /a=rtpmap:(\d+) opus\/48000/i.exec(sdp);
+  if (!m) return sdp;
+  var pt = m[1], re = new RegExp("a=fmtp:" + pt + " ([^\\r\\n]*)"), fm = re.exec(sdp), params = {}, order = [];
+  if (fm) fm[1].split(";").forEach(function (kv) { var p = kv.trim().split("="); if (p[0]) { if (!(p[0] in params)) order.push(p[0]); params[p[0]] = p[1]; } });
+  function put(k, v) { if (!(k in params)) order.push(k); params[k] = v; }
+  put("maxaveragebitrate", String(a.opusBitrate * 1000));
+  put("stereo", a.stereo ? "1" : "0"); put("sprop-stereo", a.stereo ? "1" : "0");
+  put("useinbandfec", a.fec ? "1" : "0"); put("usedtx", a.dtx ? "1" : "0");
+  var line = "a=fmtp:" + pt + " " + order.map(function (k) { return k + "=" + params[k]; }).join(";");
+  sdp = fm ? sdp.replace(re, line) : sdp.replace(new RegExp("(a=rtpmap:" + pt + " opus/48000[^\\r\\n]*)", "i"), "$1\r\n" + line);
+  sdp = sdp.replace(/a=ptime:\d+\r?\n/g, "");
+  if (a.ptime !== 20) sdp = sdp.replace(line, line + "\r\na=ptime:" + a.ptime);
+  return sdp;
+}
+function tuneSenders(rec) {
+  if (!rec.pc) return;
+  rec.pc.getSenders().forEach(function (s) {
+    if (!s.track || s.track.kind !== "audio" || rec.screenSenders.some(function (t) { return t.sender === s; })) return;
+    try {
+      var p = s.getParameters(); if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+      p.encodings[0].maxBitrate = S.adv.opusBitrate * 1000;
+      s.setParameters(p).catch(function () {});
+    } catch (_) {}
+  });
 }
 function onSignal(rec, d) {
   var pc = rec.pc;
@@ -559,21 +1183,32 @@ function onSignal(rec, d) {
     var collision = d.description.type === "offer" && (rec.makingOffer || pc.signalingState !== "stable");
     rec.ignoreOffer = !rec.polite && collision;
     if (rec.ignoreOffer) return;
-    pc.setRemoteDescription(d.description).then(function () {
+    var desc = { type: d.description.type, sdp: d.description.sdp ? mungeOpus(d.description.sdp) : d.description.sdp };
+    pc.setRemoteDescription(desc).then(function () {
       if (d.description.type === "offer") return pc.setLocalDescription().then(function () { vsend({ type: "signal", to: rec.id, data: { description: pc.localDescription } }); });
-    }).catch(function (e) { console.warn(e); });
+    }).catch(function (e) { dbg("signal failed: " + e.message); });
   } else if (d.candidate !== undefined) {
-    pc.addIceCandidate(d.candidate).catch(function (e) { if (!rec.ignoreOffer) console.warn(e); });
+    pc.addIceCandidate(d.candidate).catch(function (e) { if (!rec.ignoreOffer) dbg("candidate failed: " + e.message); });
   }
 }
+function volOf(name) { var v = S.volumes[nameKey(name)]; return typeof v === "number" ? v : 1; }
+function applyPeerAudio(rec) {
+  var vol = Math.max(0, Math.min(1, S.outVolume * volOf(rec.info.name))), off = deaf || !!S.mutes[nameKey(rec.info.name)];
+  rec.audioEls.forEach(function (el) {
+    el.volume = vol; el.muted = off;
+    if (el.setSinkId && (el.sinkId || "") !== (S.outputDevice || "")) el.setSinkId(S.outputDevice || "").catch(function (e) { dbg("output device: " + e.message); });
+  });
+}
+function applyAllPeerAudio() { peers.forEach(applyPeerAudio); }
 function onTrack(rec, e) {
   var stream = e.streams[0] || new MediaStream([e.track]);
   rec.streams.set(stream.id, stream);
   if (e.track.kind === "audio") {
     var el = rec.audioEls.get(e.track.id);
     if (!el) { el = document.createElement("audio"); el.autoplay = true; $("audios").appendChild(el); rec.audioEls.set(e.track.id, el); }
-    el.volume = rec.volume; el.muted = deaf;
-    el.srcObject = new MediaStream([e.track]); el.play().catch(function () {});
+    el.srcObject = new MediaStream([e.track]);
+    applyPeerAudio(rec);
+    el.play().catch(function () { checkAudioUnlocked(); });
     if (audioCtx) {
       var src = audioCtx.createMediaStreamSource(new MediaStream([e.track]));
       var an = audioCtx.createAnalyser(); an.fftSize = 512; src.connect(an);
@@ -593,23 +1228,41 @@ function dropPeer(id) {
   if (watchingId === id) watchingId = null;
 }
 
+/* ---------------------------------------------------------------- screen share */
+function shareQuality() {
+  var a = S.adv, r = RES[a.shareRes];
+  return { w: r ? r[0] : null, h: r ? r[1] : null, fps: a.shareFps, bitrate: a.shareBitrate * 1000 };
+}
+function qualityLabel() { var a = S.adv; return (a.shareRes === "native" ? "native" : a.shareRes + "p") + " " + a.shareFps; }
+function syncQualitySelect() {
+  var a = S.adv, sel = $("quality"), match = "custom";
+  Object.keys(QUALITY).forEach(function (k) { var q = QUALITY[k]; if (q.res === a.shareRes && q.fps === a.shareFps && q.bitrate === a.shareBitrate) match = k; });
+  sel.querySelector("[value=custom]").hidden = match !== "custom";
+  sel.value = match;
+}
+$("quality").addEventListener("change", function () {
+  var q = QUALITY[this.value]; if (!q) return;
+  S.adv.shareRes = q.res; S.adv.shareFps = q.fps; S.adv.shareBitrate = q.bitrate; saveSettings(); syncQualitySelect();
+});
 function share() {
   if (screenStream) { stopShare(); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { toast("This browser can't share its screen (phones can watch, not share)"); return; }
-  var q = QUALITY[$("quality").value];
+  var q = shareQuality(), video = { frameRate: { ideal: q.fps, max: q.fps } };
+  if (q.w) { video.width = { ideal: q.w, max: q.w }; video.height = { ideal: q.h, max: q.h }; }
   navigator.mediaDevices.getDisplayMedia({
-    video: { width: { ideal: q.w, max: q.w }, height: { ideal: q.h, max: q.h }, frameRate: { ideal: q.fps, max: q.fps } },
+    video: video,
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true, suppressLocalAudioPlayback: false },
     systemAudio: "include", surfaceSwitching: "include",
     restrictOwnAudio: true   // don't send the call's own voices back out with the shared sound (echo)
   }).then(function (st) {
-    if (!inVoice) { st.getTracks().forEach(function (t) { t.stop(); }); return; }
+    if (!inVoice) { stopTracks(st); return; }
     screenStream = st; screenStream.quality = q;
     var v = st.getVideoTracks()[0];
-    if (v) { v.contentHint = "motion"; v.addEventListener("ended", function () { stopShare(); }); }
+    if (v) { v.contentHint = S.adv.contentHint; v.addEventListener("ended", function () { stopShare(); }); }
     if (!st.getAudioTracks().length) toast("Sharing without sound. Tick 'Share audio' in the share dialog for game sound.");
     peers.forEach(function (rec) { if (rec.pc) addScreenTo(rec); });
     $("quality").disabled = true; watchingId = "me";
+    sfx("shareStart"); dbg("sharing " + qualityLabel());
     sendState(); syncCtrls(); renderTiles();
   }).catch(function (e) { if (e.name !== "NotAllowedError") toast("Screen share failed: " + e.message); });
 }
@@ -619,8 +1272,15 @@ function addScreenTo(rec) {
     var enc = t.kind === "video" ? [{ maxBitrate: q.bitrate, maxFramerate: q.fps }] : [{ maxBitrate: 128000 }];
     var tr = rec.pc.addTransceiver(t, { direction: "sendonly", streams: [screenStream], sendEncodings: enc });
     if (t.kind === "video") {
+      if (S.adv.codec !== "auto" && tr.setCodecPreferences && window.RTCRtpSender && RTCRtpSender.getCapabilities) {
+        try {
+          var all = RTCRtpSender.getCapabilities("video").codecs, want = "video/" + S.adv.codec.toLowerCase();
+          var first = all.filter(function (c) { return c.mimeType.toLowerCase() === want; });
+          if (first.length) tr.setCodecPreferences(first.concat(all.filter(function (c) { return c.mimeType.toLowerCase() !== want; })));
+        } catch (e) { dbg("codec preference: " + e.message); }
+      }
       try {
-        var p = tr.sender.getParameters(); p.degradationPreference = "maintain-framerate";
+        var p = tr.sender.getParameters(); p.degradationPreference = S.adv.contentHint === "motion" ? "maintain-framerate" : "maintain-resolution";
         if (p.encodings && p.encodings[0]) { p.encodings[0].maxBitrate = q.bitrate; p.encodings[0].maxFramerate = q.fps; }
         tr.sender.setParameters(p).catch(function () {});
       } catch (_) {}
@@ -630,11 +1290,11 @@ function addScreenTo(rec) {
 }
 function stopShare(quiet) {
   if (!screenStream) return;
-  screenStream.getTracks().forEach(function (t) { t.stop(); });
+  stopTracks(screenStream);
   peers.forEach(function (rec) { rec.screenSenders.forEach(function (tr) { try { rec.pc.removeTrack(tr.sender); } catch (_) {} }); rec.screenSenders = []; });
   screenStream = null; $("quality").disabled = false;
   if (watchingId === "me") watchingId = null;
-  if (!quiet) sendState();
+  if (!quiet) { sendState(); sfx("shareStop"); }
   syncCtrls(); renderTiles();
 }
 function screenOf(rec) {
@@ -653,23 +1313,27 @@ function renderTiles() {
   if (!inVoice) return;
   if (!watchingId) peers.forEach(function (rec) { if (!watchingId && screenOf(rec)) watchingId = rec.id; });
   var stream = null, who = "";
-  if (watchingId === "me" && screenStream) { stream = screenStream; who = "You're sharing · " + $("quality").value.replace("p", "p "); }
+  if (watchingId === "me" && screenStream) { stream = screenStream; who = "You're sharing · " + qualityLabel(); }
   else if (watchingId && peers.get(watchingId)) {
     var r = peers.get(watchingId); stream = screenOf(r);
     who = r.info.name + (stream ? " is sharing" : " (waiting for video)");
   }
-  var h = "";
+  var h = "", myMic = micOn && !deaf && micState === "ok";
   if (watchingId) h += '<div class="tile screen" id="screenTile" title="Double-click for fullscreen"><span class="cap"><span class="live">LIVE</span>' + esc(who) + "</span></div>";
-  var rows = [{ id: "me", name: ME.name, mic: micOn && !deaf && !!micStream, sharing: !!screenStream, self: true }];
+  var rows = [{ id: "me", name: ME.name, mic: myMic, sharing: !!screenStream, self: true }];
   peers.forEach(function (rec) { rows.push({ id: rec.id, name: rec.info.name, mic: rec.info.mic, sharing: rec.info.sharing, rec: rec, st: rec.pc ? rec.pc.connectionState : "new" }); });
   rows.forEach(function (u) {
     var flags = !u.mic ? I.micOff : "";
     if (u.self && deaf) flags += I.headOff;
     var st = u.st && u.st !== "connected" ? " · " + u.st : "";
+    if (u.self && micState !== "ok" && micState !== "idle") st = " · no mic";
+    if (u.self && voiceState === "reconnecting") st = " · reconnecting";
+    var lm = u.rec && S.mutes[nameKey(u.name)];
     h += '<div class="tile" data-tile="' + esc(u.id) + '"><div class="av big ' + avClass(u.name) + '" data-talk="' + esc(u.id) + '">' + initial(u.name) + "</div>" +
-      '<span class="cap' + (u.mic ? "" : " muted") + '">' + esc(u.name) + (u.self ? " (you)" : "") + esc(st) + flags + "</span>" +
+      '<span class="cap' + (u.mic ? "" : " muted") + '">' + esc(u.name) + (u.self ? " (you)" : "") + esc(st) + (lm ? " · muted by you" : "") + flags + "</span>" +
       (u.sharing && watchingId !== u.id ? '<button class="watch" data-watch="' + esc(u.id) + '">' + (u.self ? "PREVIEW" : "WATCH") + "</button>" : "") +
-      (u.rec ? '<input class="vol" type="range" min="0" max="1" step="0.05" value="' + u.rec.volume + '" data-vol="' + esc(u.id) + '" title="Volume">' : "") + "</div>";
+      (S.adv.statsOverlay && u.rec ? '<span class="stats" data-stats="' + esc(u.id) + '">' + esc(statsText(u.rec)) + "</span>" : "") +
+      (u.rec ? '<input class="vol" type="range" min="0" max="1" step="0.05" value="' + volOf(u.name) + '" data-vol="' + esc(u.id) + '" title="Volume for ' + esc(u.name) + ' (only for you)">' : "") + "</div>";
   });
   var t = $("tiles"); t.className = "tiles" + (watchingId ? " sharing" : ""); t.innerHTML = h;
   if (watchingId) {
@@ -685,32 +1349,89 @@ $("tiles").addEventListener("click", function (e) {
 $("tiles").addEventListener("dblclick", function (e) { if (e.target.closest("#screenTile")) fullscreen(); });
 $("tiles").addEventListener("input", function (e) {
   var id = e.target.dataset.vol, rec = id && peers.get(id); if (!rec) return;
-  rec.volume = +e.target.value; rec.audioEls.forEach(function (el) { el.volume = rec.volume; });
+  S.volumes[nameKey(rec.info.name)] = +e.target.value; saveSettings(); applyPeerAudio(rec);
 });
+$("tiles").addEventListener("contextmenu", function (e) {
+  var t = e.target.closest("[data-tile]"), rec = t && peers.get(t.dataset.tile); if (!rec) return;
+  e.preventDefault(); openPeerMenu(rec.info.name, e.clientX, e.clientY);
+});
+
+/* connection stats (getStats, local only) */
+function statsText(rec) {
+  var s = rec.stats; if (!s) return "stats…";
+  return "ping " + (s.rtt == null ? "-" : s.rtt + " ms") + " · jitter " + (s.jitter == null ? "-" : s.jitter + " ms") +
+    " · loss " + (s.loss == null ? "-" : s.loss + "%") + " · in " + s.kin + " / out " + s.kout + " kbps";
+}
+setInterval(function () {
+  if (!inVoice || !S.adv.statsOverlay) return;
+  peers.forEach(function (rec) {
+    if (!rec.pc) return;
+    rec.pc.getStats().then(function (rep) {
+      var s = { rtt: null, jitter: null, loss: null, bin: 0, bout: 0, lost: 0, recv: 0, t: performance.now() };
+      rep.forEach(function (r) {
+        if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded" && r.currentRoundTripTime != null) s.rtt = Math.round(r.currentRoundTripTime * 1000);
+        if (r.type === "inbound-rtp") { s.bin += r.bytesReceived || 0; s.lost += r.packetsLost || 0; s.recv += r.packetsReceived || 0; if (r.kind === "audio" && r.jitter != null) s.jitter = Math.round(r.jitter * 1000); }
+        if (r.type === "outbound-rtp") s.bout += r.bytesSent || 0;
+      });
+      var p = rec.prevStats, dt = p ? (s.t - p.t) / 1000 : 0;
+      s.kin = p && dt > 0 ? Math.round((s.bin - p.bin) * 8 / dt / 1000) : 0;
+      s.kout = p && dt > 0 ? Math.round((s.bout - p.bout) * 8 / dt / 1000) : 0;
+      var dl = p ? s.lost - p.lost : 0, dr = p ? s.recv - p.recv : 0;
+      s.loss = p && dl + dr > 0 ? Math.round(Math.max(0, dl) / (dl + dr) * 1000) / 10 : 0;
+      rec.prevStats = s; rec.stats = s;
+      var el = document.querySelector('[data-stats="' + rec.id + '"]'); if (el) el.textContent = statsText(rec);
+    }).catch(function () {});
+  });
+}, 2000);
+
+/* per-person volume + local mute: right-click a tile, or click a name in the voice list */
+function openPeerMenu(name, x, y) {
+  if (!name || nameKey(name) === nameKey(ME.name)) return;
+  var k = nameKey(name), m = $("pmenu");
+  m.innerHTML = '<div class="pm-h">' + esc(name) + '</div><label class="pm-r">Volume <input type="range" min="0" max="1" step="0.05" value="' + volOf(name) + '" data-pmv="' + esc(k) + '"><span>' + Math.round(volOf(name) * 100) + '%</span></label>' +
+    '<label class="pm-r"><input type="checkbox" data-pmm="' + esc(k) + '"' + (S.mutes[k] ? " checked" : "") + "> Mute for me</label>" +
+    '<div class="pm-n">Only changes what you hear.</div>';
+  m.hidden = false;
+  m.style.left = Math.min(x, innerWidth - 230) + "px"; m.style.top = Math.min(y, innerHeight - 140) + "px";
+}
+$("pmenu").addEventListener("input", function (e) {
+  var k = e.target.dataset.pmv; if (k === undefined) return;
+  S.volumes[k] = +e.target.value; e.target.nextElementSibling.textContent = Math.round(e.target.value * 100) + "%";
+  saveSettings(); applyAllPeerAudio();
+});
+$("pmenu").addEventListener("change", function (e) {
+  var k = e.target.dataset.pmm; if (k === undefined) return;
+  if (e.target.checked) S.mutes[k] = true; else delete S.mutes[k];
+  saveSettings(); applyAllPeerAudio(); renderTiles(); renderRail();
+});
+document.addEventListener("pointerdown", function (e) { if (!$("pmenu").hidden && !e.target.closest("#pmenu") && !e.target.closest("[data-vu]")) $("pmenu").hidden = true; });
 
 function toggleMute() {
   if (!inVoice) return;
-  if (deaf) { deaf = false; micOn = true; } else micOn = !micOn;
+  if (micState !== "ok") { if (micState === "blocked") openMicHelp(); else acquireMic(); return; }   // no stream: ask again
+  if (deaf) { deaf = false; micOn = true; sfx("undeafen"); }
+  else { micOn = !micOn; sfx(micOn ? "unmute" : "mute"); }
   applyAudio();
 }
 function toggleDeaf() {
   if (!inVoice) return;
-  deaf = !deaf; applyAudio();
+  deaf = !deaf; sfx(deaf ? "deafen" : "undeafen"); applyAudio();
 }
 function applyAudio() {
-  if (micStream) micStream.getAudioTracks().forEach(function (t) { t.enabled = micOn && !deaf; });
-  peers.forEach(function (rec) { rec.audioEls.forEach(function (el) { el.muted = deaf; }); });
-  sendState(); syncCtrls(); renderTiles();
+  applyAllPeerAudio();
+  sendState(); syncCtrls(); renderTiles(); renderRail();
 }
 function syncCtrls() {
-  var muted = !micOn || deaf;
+  var noMic = inVoice && micState !== "ok", muted = !micOn || deaf || noMic;
   $("muteBtn").classList.toggle("on", muted); $("deafBtn").classList.toggle("on", deaf); $("shareBtn").classList.toggle("on", !!screenStream);
+  $("muteBtn").classList.toggle("nomic", noMic);
   $("muteBtn").querySelector(".ic").innerHTML = muted ? I.micOff : I.mic;
   $("deafBtn").querySelector(".ic").innerHTML = deaf ? I.headOff : I.head;
-  $("muteBtn").lastElementChild.textContent = muted ? "Unmute" : "Mute";
+  $("muteBtn").lastElementChild.textContent = noMic ? "No mic" : muted ? "Unmute" : "Mute";
+  $("muteBtn").title = noMic ? "No microphone: click to ask again" : muted ? "Unmute" : "Mute";
   $("deafBtn").lastElementChild.textContent = deaf ? "Undeafen" : "Deafen";
   $("shareBtn").lastElementChild.textContent = screenStream ? "Stop" : "Share";
-  $("dockSub").textContent = "Squad · " + (screenStream ? "streaming " + $("quality").value : "voice");
+  $("dockSub").textContent = "Squad · " + (screenStream ? "streaming " + qualityLabel() : S.inputMode === "ptt" ? "push to talk" : "voice");
   document.querySelectorAll("#sctrls .sc").forEach(function (b) {
     var src = $(b.dataset.proxy);
     b.innerHTML = src.querySelector(".ic").innerHTML;
@@ -724,23 +1445,353 @@ $("shareBtn").addEventListener("click", share);
 $("leaveBtn").addEventListener("click", function () { leaveVoice(false); });
 $("sctrls").addEventListener("click", function (e) { var b = e.target.closest("[data-proxy]"); if (b) $(b.dataset.proxy).click(); });
 window.addEventListener("beforeunload", function () { if (vws) { var s = vws; vws = null; s.close(); } });
-setInterval(function () { vsend({ type: "ping" }); }, 25000);
 
 /* speaking rings (all local; nothing is recorded or sent) */
-var meAnalyser = null;
 setInterval(function () {
   if (!inVoice) return;
   var talk = {}, byName = {};
-  talk.me = !!(meAnalyser && micOn && !deaf && level(meAnalyser) > Math.max(gateLevel, 0.02));
+  talk.me = gateOpen;
   byName[ME.name] = talk.me;
   peers.forEach(function (rec) {
     var s = false;
     rec.analysers.forEach(function (a) { if (a.track.readyState === "live" && a.streamId !== rec.info.screen_stream && level(a.an) > 0.02) s = true; });
-    talk[rec.id] = s && !deaf; byName[rec.info.name] = talk[rec.id];
+    talk[rec.id] = s && !deaf && !S.mutes[nameKey(rec.info.name)]; byName[rec.info.name] = talk[rec.id];
   });
   document.querySelectorAll("[data-talk]").forEach(function (el) { el.classList.toggle("talk", !!talk[el.dataset.talk]); });
   document.querySelectorAll("[data-talkname]").forEach(function (el) { el.classList.toggle("talk", !!byName[el.dataset.talkname]); });
 }, 120);
+
+/* ================================================================ SETTINGS WINDOW */
+var setSec = "voice", devices = { input: [], output: [], labels: false }, micTest = null, meterRaf = 0;
+var HELP = {   // short plain-English help lines
+  "adv.opusBitrate": "How much data your voice uses. 64 is clear speech; higher is for music. Everyone on a VPN can afford 64-96.",
+  "adv.stereo": "Send your mic in stereo. Only useful for stereo mics or music; uses more data. Applies next time you join voice.",
+  "adv.fec": "Forward error correction: hides lost packets on a bad connection, at a little extra data. Leave on.",
+  "adv.dtx": "Send (almost) nothing during silence. Saves data, but the first syllable can clip. Applies next time you join voice.",
+  "adv.ptime": "How much audio goes in each packet. Smaller = a little less delay, more overhead. 20 ms is standard. Where supported.",
+  "adv.vadHold": "Voice activity: how long your mic stays open after you stop talking, so word endings aren't cut.",
+  "adv.vadRelease": "Voice activity: how quickly your mic fades out once the hold time is over.",
+  "adv.shareRes": "Biggest picture size you send when sharing your screen.",
+  "adv.shareFps": "Most frames per second you send when sharing. 60 for games, 30 for most things, 5-15 for documents.",
+  "adv.shareBitrate": "Upper limit for screen share data. Higher = sharper fast motion, if everyone's connection can take it.",
+  "adv.codec": "Video codec to prefer for screen share. Auto lets the browsers agree. AV1/VP9 look better per bit but cost more CPU.",
+  "adv.contentHint": "Motion keeps the frame rate smooth (games, video). Detail/Text keep things sharp (code, documents).",
+  "adv.iceFilter": "Which of your addresses to offer to others. 'VPN only' skips addresses outside the server's network (e.g. your home LAN).",
+  "adv.statsOverlay": "Show ping, jitter, packet loss and data rate on each person's tile while in voice."
+};
+function openSettings(sec) {
+  if (sec) setSec = sec;
+  $("setScrim").hidden = false; $("acctMenu").hidden = true;
+  $("setVer").textContent = "web " + BOOT_WEB.slice(0, 8);
+  refreshDevices().then(function () { if (!$("setScrim").hidden) renderSettings(); });
+  renderSettings();
+  if (!meterRaf) meterRaf = requestAnimationFrame(meterTick);
+}
+function closeSettings() {
+  if ($("setScrim").hidden) return;
+  $("setScrim").hidden = true; capturing = null; stopMicTest();
+  cancelAnimationFrame(meterRaf); meterRaf = 0;
+}
+$("gearBtn").addEventListener("click", function () { openSettings(); });
+$("meGear").addEventListener("click", function () { openSettings(); });
+$("acctSettingsBtn").addEventListener("click", function () { openSettings(); });
+$("setX").addEventListener("click", closeSettings);
+$("setScrim").addEventListener("mousedown", function (e) { if (e.target === this) closeSettings(); });
+$("setNav").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-sec]"); if (!b) return;
+  setSec = b.dataset.sec; capturing = null; renderSettings();
+});
+document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !capturing && !$("setScrim").hidden) { e.stopPropagation(); closeSettings(); } }, true);
+
+function refreshDevices() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return Promise.resolve();
+  return navigator.mediaDevices.enumerateDevices().then(function (list) {
+    devices.input = list.filter(function (d) { return d.kind === "audioinput"; });
+    devices.output = list.filter(function (d) { return d.kind === "audiooutput"; });
+    devices.labels = list.some(function (d) { return !!d.label; });
+  }).catch(function () {});
+}
+
+/* small builders */
+function sRow(label, control, help, reset) {
+  return '<div class="srow"><div class="sl"><div class="st">' + label + "</div>" + (help ? '<div class="sh">' + help + "</div>" : "") + "</div>" +
+    '<div class="sctl">' + control + (reset ? '<button class="rst" data-reset="' + reset + '" title="Reset to default">&#8634;</button>' : "") + "</div></div>";
+}
+function cChk(path) { return '<label class="tg"><input type="checkbox" data-s="' + path + '"' + (getS(path) ? " checked" : "") + "><span></span></label>"; }
+var FMT = {
+  vadLevel: function (v) { return Math.round(v / 0.15 * 100) + "%"; },
+  pttRelease: function (v) { return v + " ms"; }, outVolume: function (v) { return Math.round(v * 100) + "%"; },
+  "sounds.volume": function (v) { return Math.round(v * 100) + "%"; }, "adv.opusBitrate": function (v) { return v + " kbps"; },
+  "adv.vadHold": function (v) { return v + " ms"; }, "adv.vadRelease": function (v) { return v + " ms"; },
+  "adv.shareBitrate": function (v) { return (v / 1000).toFixed(1) + " Mbps"; }
+};
+function cRng(path, min, max, step) {
+  var v = getS(path), f = FMT[path] || String;
+  return '<input type="range" data-s="' + path + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '"><span class="rv" data-rv="' + path + '">' + esc(f(v)) + "</span>";
+}
+function cSel(path, opts) {
+  var v = String(getS(path));
+  return '<select data-s="' + path + '">' + opts.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === v ? " selected" : "") + ">" + esc(o[1]) + "</option>"; }).join("") + "</select>";
+}
+function cBind(id) {
+  var c = S.keybinds[id], rec = capturing === id;
+  return '<button class="kbd' + (rec ? " rec" : "") + (c ? "" : " unset") + '" data-bind="' + id + '">' + esc(rec ? "Press keys… (Esc cancels)" : comboLabel(c)) + "</button>";
+}
+
+function renderSettings() {
+  document.querySelectorAll("#setNav [data-sec]").forEach(function (b) { b.classList.toggle("on", b.dataset.sec === setSec); });
+  var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, advanced: secAdvanced }[setSec]();
+  var body = $("setBody"), top = body.scrollTop;
+  body.innerHTML = h; body.scrollTop = top;
+  if (setSec === "account") loadSessions();
+  if (setSec === "advanced") { var el = $("dbgLog"); if (el) { el.textContent = LOG.join("\n"); el.scrollTop = el.scrollHeight; } }
+}
+
+function secVoice() {
+  var ins = [["", "Default microphone"]].concat(devices.input.filter(function (d) { return d.deviceId !== "default" && d.deviceId !== "communications"; })
+    .map(function (d, i) { return [d.deviceId, d.label || "Microphone " + (i + 1)]; }));
+  var outs = [["", "Default speakers / headset"]].concat(devices.output.filter(function (d) { return d.deviceId !== "default" && d.deviceId !== "communications"; })
+    .map(function (d, i) { return [d.deviceId, d.label || "Output " + (i + 1)]; }));
+  var canSink = "setSinkId" in HTMLMediaElement.prototype;
+  var h = "<h2>Voice &amp; Audio</h2>";
+  if (!devices.labels) h += '<p class="snote">Device names show up once Disnuts may use your mic. <button class="btn" id="askMicBtn">Allow mic</button></p>';
+  h += sRow("Input device", cSel("inputDevice", ins), "The microphone Disnuts listens to.", "inputDevice");
+  h += sRow("Output device", canSink ? cSel("outputDevice", outs) : '<span class="snote">This browser plays through the system default.</span>', "Where voices and sounds play.", canSink ? "outputDevice" : "");
+  h += '<div class="srow col"><div class="sl"><div class="st">Mic level</div><div class="sh">' +
+    (S.inputMode === "vad" ? "Drag the line: your mic only sends while the bar is past it. Green = sending." : "Hold your push-to-talk key to send.") + "</div></div>" +
+    '<div class="meter' + (S.inputMode === "vad" ? " vad" : "") + '" id="meter"><i id="meterBar"></i>' +
+    (S.inputMode === "vad" ? '<input type="range" id="vadRange" data-s="vadLevel" min="0" max="0.15" step="0.0025" value="' + S.vadLevel + '" title="Voice sensitivity">' : "") + "</div>" +
+    '<div class="meter-row"><button class="btn' + (micTest ? " accent" : "") + '" id="micTestBtn">' + (micTest ? "Stop mic test" : "Mic test (hear yourself)") + '</button><span class="snote" id="meterNote">' +
+    (micTest ? "Talk: you should hear yourself. Use headphones." : inVoice && micState === "ok" ? "Showing your voice mic." : "Start the mic test or join voice to see your level.") + "</span></div></div>";
+  h += sRow("Input mode", '<div class="seg"><button data-mode="vad"' + (S.inputMode === "vad" ? ' class="on"' : "") + '>Voice activity</button><button data-mode="ptt"' + (S.inputMode === "ptt" ? ' class="on"' : "") + ">Push to talk</button></div>",
+    S.inputMode === "vad" ? "Your mic opens by itself when you talk." : "Your mic only sends while you hold the key (in this window).");
+  if (S.inputMode === "vad") h += sRow("Voice sensitivity", cRng("vadLevel", 0, 0.15, 0.0025), "Lower = picks up quieter voices (and more room noise). If nobody hears you, lower it.", "vadLevel");
+  else {
+    h += sRow("Push-to-talk key", cBind("ptt") + '<button class="rst" data-resetbind="ptt" title="Reset to default">&#8634;</button>', "Keyboard key, key combo, or a mouse side button (Mouse 4/5).");
+    h += sRow("Release delay", cRng("pttRelease", 0, 1000, 20), "Keeps the mic open a moment after you let go, so your last word isn't cut.", "pttRelease");
+  }
+  h += sRow("Echo cancellation", cChk("echoCancellation"), "Stops others hearing themselves through your speakers. Turn off only with headphones and a good mic.", "echoCancellation");
+  h += sRow("Noise suppression", cChk("noiseSuppression"), "Filters fans, keyboards and hum.", "noiseSuppression");
+  h += sRow("Automatic gain", cChk("autoGainControl"), "Evens out your volume. Turn off if your level pumps up and down.", "autoGainControl");
+  h += sRow("Output volume", cRng("outVolume", 0, 1, 0.05), "Everyone's voice, all together.", "outVolume");
+  var others = members.filter(function (m) { return nameKey(m.name) !== nameKey(ME.name); });
+  h += '<h3>People</h3><p class="snote">Only changes what you hear. Also: right-click someone\'s tile, or click their name in the voice list.</p><div class="plist">';
+  others.forEach(function (m) {
+    var k = nameKey(m.name);
+    h += '<div class="prow"><span class="n">' + esc(m.name) + '</span><input type="range" min="0" max="1" step="0.05" value="' + volOf(m.name) + '" data-pv="' + esc(k) + '"><span class="rv">' + Math.round(volOf(m.name) * 100) + "%</span>" +
+      '<label class="pm"><input type="checkbox" data-pm="' + esc(k) + '"' + (S.mutes[k] ? " checked" : "") + "> mute</label></div>";
+  });
+  if (!others.length) h += '<div class="snote">Nobody else here yet.</div>';
+  return h + "</div>";
+}
+
+function secSounds() {
+  var h = "<h2>Sounds</h2>";
+  h += sRow("Sound pack", cSel("sounds.pack", [["clean", "Clean (soft chimes)"], ["hotlunch", "Hot Lunch (latch, hinge, drip, dryer)"], ["off", "Off"]]), "All sounds are made in code; nothing is downloaded.", "sounds.pack");
+  h += sRow("Sound volume", cRng("sounds.volume", 0, 1, 0.05), "", "sounds.volume");
+  h += '<h3>Events</h3><div class="evlist">';
+  SFX_EVENTS.forEach(function (ev) {
+    h += '<div class="evrow"><label class="tg"><input type="checkbox" data-s="sounds.events.' + ev[0] + '"' + (S.sounds.events[ev[0]] ? " checked" : "") + '><span></span></label><span class="n">' + esc(ev[1]) + "</span>" +
+      '<button class="btn play" data-preview="' + ev[0] + '"' + (S.sounds.pack === "off" ? " disabled" : "") + ' title="Play">&#9654;</button></div>';
+  });
+  return h + "</div>";
+}
+
+function secKeys() {
+  var cf = conflicts();
+  var h = '<h2>Keybinds</h2><p class="snote">Click a shortcut, then press the keys (Ctrl / Alt / Shift + key), a single modifier, or a mouse side button. ' +
+    "Shortcuts work while the Disnuts window has focus. Global (in-game) hotkeys need the Windows app and aren't in this version.</p>";
+  h += '<div class="klist">';
+  ACTIONS.forEach(function (a) {
+    var id = a[0];
+    h += '<div class="krow' + (cf[id] ? " clash" : "") + '"><span class="n">' + esc(a[1]) + (id === "ptt" && S.inputMode !== "ptt" ? ' <span class="snote">(input mode is voice activity)</span>' : "") + "</span>" + cBind(id) +
+      '<button class="rst" data-unbind="' + id + '" title="Unbind">&#10005;</button><button class="rst" data-resetbind="' + id + '" title="Reset to default">&#8634;</button>' +
+      (cf[id] ? '<div class="warn">Also used by: ' + esc(cf[id].map(actionLabel).join(", ")) + ". Only the first one in this list runs.</div>" : "") + "</div>";
+  });
+  h += '</div><div class="srow"><div class="sl"><div class="sh">Fixed keys: Enter sends, Esc closes windows and menus, Ctrl+Z undoes a carving.</div></div><div class="sctl"><button class="btn" id="resetKeys">Reset all keybinds</button></div></div>';
+  return h;
+}
+
+function secAccount() {
+  var h = "<h2>Account</h2>";
+  h += sRow("Name", '<b class="mono">' + esc(ME.name) + "</b>" + (ME.is_admin ? ' <span class="snote">host</span>' : ""), "");
+  h += '<h3>Change password</h3><form id="spwForm" class="sform"><input name="name" autocomplete="username" hidden value="' + esc(ME.name) + '">' +
+    '<label>Current password<input class="in" name="old" type="password" autocomplete="current-password" required></label>' +
+    '<label>New password<input class="in" name="pw" type="password" autocomplete="new-password" minlength="8" required></label>' +
+    '<label>New password again<input class="in" name="pw2" type="password" autocomplete="new-password" minlength="8" required></label>' +
+    '<div class="gate-err" id="spwErr"></div><div><button class="btn accent" type="submit">Save password</button> <span class="snote">Your other devices get logged out.</span></div></form>';
+  h += '<h3>Where you\'re logged in</h3><p class="snote">Disnuts keeps no device names or IPs, only when each login started.</p><div class="ulist" id="sessList"><div class="urow"><span class="s">loading…</span></div></div>';
+  h += '<div class="srow"><div class="sl"><div class="sh">Log out everywhere also stops old login links and the command-line key; log in again with your password.</div></div>' +
+    '<div class="sctl"><button class="btn" id="sLogout">Log out</button><button class="btn danger" id="sLogoutAll">Log out of all devices</button></div></div>';
+  return h;
+}
+function loadSessions() {
+  api("GET", "/api/sessions").then(function (j) {
+    var el = $("sessList"); if (!el) return;
+    el.innerHTML = j.sessions.map(function (s) {
+      var when = s.created_at ? new Date(s.created_at * 1000).toLocaleString() : "before this update";
+      return '<div class="urow"><span class="n">' + (s.current ? "This window" : "Another login") + '</span><span class="s">since ' + esc(when) + "</span>" +
+        '<button class="btn danger" data-endsess="' + esc(s.id) + '"' + (s.current ? ' data-current="1"' : "") + ">" + (s.current ? "Log out" : "End") + "</button></div>";
+    }).join("") || '<div class="urow"><span class="s">No browser logins (you\'re using a login link or the CLI key).</span></div>';
+  }).catch(function (e) { var el = $("sessList"); if (el) el.innerHTML = '<div class="urow"><span class="s">' + esc(e.message) + "</span></div>"; });
+}
+
+function secAdvanced() {
+  var codecs = [["auto", "Auto"]];
+  try {
+    var seen = {};
+    RTCRtpSender.getCapabilities("video").codecs.forEach(function (c) {
+      var n = c.mimeType.split("/")[1]; if (/^(VP8|VP9|H264|AV1)$/i.test(n) && !seen[n.toUpperCase()]) { seen[n.toUpperCase()] = 1; codecs.push([n, n]); }
+    });
+  } catch (_) {}
+  function r(label, path, control) { return sRow(label, control, HELP[path], path); }
+  var h = '<h2>Advanced</h2><p class="snote">Deep settings. Every one has a reset button; the defaults are good for a group on a VPN.</p>';
+  h += "<h3>Audio</h3>";
+  h += r("Opus bitrate", "adv.opusBitrate", cRng("adv.opusBitrate", 16, 128, 8));
+  h += r("Stereo", "adv.stereo", cChk("adv.stereo"));
+  h += r("Error correction (FEC)", "adv.fec", cChk("adv.fec"));
+  h += r("Silence suppression (DTX)", "adv.dtx", cChk("adv.dtx"));
+  h += r("Packet size", "adv.ptime", cSel("adv.ptime", [[10, "10 ms"], [20, "20 ms"], [40, "40 ms"], [60, "60 ms"]]));
+  h += r("Voice hold time", "adv.vadHold", cRng("adv.vadHold", 100, 1500, 50));
+  h += r("Voice release", "adv.vadRelease", cRng("adv.vadRelease", 20, 600, 20));
+  h += '<p class="snote">"Lower other apps\' volume while someone talks" isn\'t possible from a browser window.</p>';
+  h += "<h3>Screen share</h3>";
+  h += r("Max resolution", "adv.shareRes", cSel("adv.shareRes", [["720", "720p"], ["1080", "1080p"], ["1440", "1440p"], ["native", "Native (no limit)"]]));
+  h += r("Max frame rate", "adv.shareFps", cSel("adv.shareFps", [[5, "5 fps"], [15, "15 fps"], [30, "30 fps"], [60, "60 fps"]]));
+  h += r("Bitrate cap", "adv.shareBitrate", cRng("adv.shareBitrate", 1000, 20000, 500));
+  h += r("Preferred codec", "adv.codec", cSel("adv.codec", codecs));
+  h += r("Content type", "adv.contentHint", cSel("adv.contentHint", [["motion", "Motion (games, video)"], ["detail", "Detail (documents)"], ["text", "Text (code)"]]));
+  h += "<h3>Network</h3>";
+  h += r("Addresses to offer", "adv.iceFilter", cSel("adv.iceFilter", [["all", "All (default)"], ["vpn", "VPN only (server's network)"]]));
+  h += r("Connection stats overlay", "adv.statsOverlay", cChk("adv.statsOverlay"));
+  h += "<h3>Debug</h3><p class=\"snote\">A log of what Disnuts did in this window. Kept only in memory here, never sent anywhere.</p>" +
+    '<pre class="dbglog" id="dbgLog"></pre><div class="meter-row"><button class="btn" id="copyDiag">Copy diagnostics</button><button class="btn" id="clearLog">Clear log</button></div>';
+  h += '<h3>Settings file</h3><div class="meter-row"><button class="btn" id="exportSet">Export settings</button><button class="btn" id="importSet">Import settings</button>' +
+    '<span class="grow"></span><button class="btn danger" id="resetAll">Reset all settings</button></div>';
+  return h;
+}
+
+/* settings events */
+function coerce(path, el) {
+  var d = defS(path);
+  if (typeof d === "boolean") return el.checked;
+  if (typeof d === "number") return +el.value;
+  return el.value;
+}
+$("setBody").addEventListener("input", function (e) {
+  var el = e.target;
+  if (el.dataset.s) {
+    var path = el.dataset.s, v = coerce(path, el);
+    var rv = document.querySelector('[data-rv="' + path + '"]'); if (rv) rv.textContent = (FMT[path] || String)(v);
+    if (el.type === "range") { var keys = path.split("."), last = keys.pop(), o = S; keys.forEach(function (k) { o = o[k]; }); o[last] = v; saveSettings(); onSettingChanged(path); }
+  } else if (el.dataset.pv !== undefined) {
+    S.volumes[el.dataset.pv] = +el.value; el.nextElementSibling.textContent = Math.round(el.value * 100) + "%"; saveSettings(); applyAllPeerAudio();
+  }
+});
+$("setBody").addEventListener("change", function (e) {
+  var el = e.target;
+  if (el.dataset.s && el.type !== "range") {
+    setS(el.dataset.s, coerce(el.dataset.s, el));
+    if (el.dataset.s === "sounds.pack") renderSettings();
+  } else if (el.dataset.pm !== undefined) {
+    if (el.checked) S.mutes[el.dataset.pm] = true; else delete S.mutes[el.dataset.pm];
+    saveSettings(); applyAllPeerAudio(); renderTiles();
+  }
+});
+$("setBody").addEventListener("click", function (e) {
+  var b = e.target.closest("button"); if (!b) return;
+  var d = b.dataset;
+  if (d.reset) { setS(d.reset, clone(defS(d.reset))); renderSettings(); }
+  else if (d.mode) { setS("inputMode", d.mode); renderSettings(); syncCtrls(); }
+  else if (d.bind) { capturing = capturing === d.bind ? null : d.bind; capMod = null; renderSettings(); }
+  else if (d.unbind) { setS("keybinds." + d.unbind, ""); renderSettings(); }
+  else if (d.resetbind) { setS("keybinds." + d.resetbind, defS("keybinds." + d.resetbind)); renderSettings(); }
+  else if (d.preview) sfx(d.preview, true);
+  else if (d.endsess) {
+    if (d.current && !confirm("Log out of this window?")) return;
+    api("DELETE", "/api/sessions/" + encodeURIComponent(d.endsess)).then(function (j) { if (j.was_current) location.replace("/"); else loadSessions(); }).catch(function (er) { toast(er.message); });
+  }
+  else if (b.id === "resetKeys") { if (confirm("Reset every keybind to its default?")) { S.keybinds = clone(DEFAULTS.keybinds); saveSettings(); applySettings(); renderSettings(); } }
+  else if (b.id === "micTestBtn") { if (micTest) stopMicTest(); else startMicTest(); }
+  else if (b.id === "askMicBtn") navigator.mediaDevices.getUserMedia({ audio: true }).then(function (st) { stopTracks(st); return refreshDevices(); }).then(renderSettings).catch(function (er) { toast("Mic: " + er.name); });
+  else if (b.id === "sLogout") logout();
+  else if (b.id === "sLogoutAll") {
+    if (!confirm("Log out of every device, including this one? Old login links and the command-line key stop working too.")) return;
+    leaveVoice(true);
+    api("POST", "/api/logout-all").then(function () { location.replace("/"); }).catch(function (er) { toast(er.message); });
+  }
+  else if (b.id === "copyDiag") copyText(diagnostics(), b);
+  else if (b.id === "clearLog") { LOG = []; $("dbgLog").textContent = ""; }
+  else if (b.id === "exportSet") exportSettings();
+  else if (b.id === "importSet") $("importIn").click();
+  else if (b.id === "resetAll") {
+    if (!confirm("Reset ALL your Disnuts settings (devices, keybinds, sounds, volumes, advanced) to the defaults?")) return;
+    S = clone(DEFAULTS); saveSettings(); applySettings(); onSettingChanged("inputDevice"); renderSettings(); toast("Settings reset");
+  }
+});
+$("setBody").addEventListener("submit", function (e) {
+  if (e.target.id !== "spwForm") return;
+  e.preventDefault();
+  var f = e.target; $("spwErr").textContent = "";
+  if (f.elements.pw.value !== f.elements.pw2.value) { $("spwErr").textContent = "the two passwords don't match"; return; }
+  api("POST", "/api/password", { old_password: f.elements.old.value, password: f.elements.pw.value })
+    .then(function () { f.reset(); toast("Password changed"); loadSessions(); })
+    .catch(function (er) { $("spwErr").textContent = er.message; });
+});
+
+function exportSettings() {
+  var blob = new Blob([JSON.stringify({ app: "disnuts", kind: "settings", v: 1, settings: S }, null, 2)], { type: "application/json" });
+  var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "disnuts-settings.json";
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+}
+$("importIn").addEventListener("change", function () {
+  var f = this.files[0]; this.value = ""; if (!f) return;
+  f.text().then(function (txt) {
+    var j = JSON.parse(txt), got = j && j.settings ? j.settings : j;
+    if (!got || typeof got !== "object") throw new Error("not a settings file");
+    S = mergeSettings(DEFAULTS, got); saveSettings(); applySettings(); onSettingChanged("inputDevice"); renderSettings(); toast("Settings imported");
+  }).catch(function (e) { toast("Import failed: " + e.message); });
+});
+function diagnostics() {
+  var d = {
+    app: "disnuts", web: BOOT_WEB, when: new Date().toISOString(), browser: navigator.userAgent, secure: window.isSecureContext,
+    chat: sock ? sock.readyState : -1, voice: { state: voiceState, mic: micState, micErr: micErr, muted: !micOn, deaf: deaf, ptt: S.inputMode === "ptt", gate: gateOpen,
+      audioCtx: audioCtx ? audioCtx.state : null, peers: Array.from(peers.values()).map(function (r) { return { state: r.pc ? r.pc.connectionState : "new", ice: r.pc ? r.pc.iceConnectionState : "", stats: r.stats }; }) },
+    devices: { inputs: devices.input.length, outputs: devices.output.length }, helper: !!helperRef(),
+    settings: S, log: LOG.slice(-200)
+  };
+  return JSON.stringify(d, null, 2);
+}
+
+/* mic test: your own processed mic, straight to your output (local loopback, nothing is sent) */
+function startMicTest() {
+  if (!navigator.mediaDevices) return;
+  getMic().then(function (raw) {
+    if ($("setScrim").hidden) { stopTracks(raw); return; }
+    audioCtx = audioCtx || new AudioContext(); audioCtx.resume().catch(function () {});
+    var src = audioCtx.createMediaStreamSource(raw), an = audioCtx.createAnalyser(); an.fftSize = 512; src.connect(an);
+    var dest = audioCtx.createMediaStreamDestination(); src.connect(dest);
+    var el = new Audio(); el.srcObject = dest.stream; el.volume = Math.min(1, S.outVolume);
+    if (el.setSinkId && S.outputDevice) el.setSinkId(S.outputDevice).catch(function () {});
+    el.play().catch(function () {});
+    micTest = { raw: raw, src: src, an: an, el: el };
+    refreshDevices().then(function () { if (setSec === "voice") renderSettings(); });
+  }).catch(function (e) { toast("Mic test: " + e.name + (e.name === "NotAllowedError" ? " (permission blocked)" : "")); });
+}
+function stopMicTest() {
+  if (!micTest) return;
+  stopTracks(micTest.raw); try { micTest.src.disconnect(); } catch (_) {}
+  micTest.el.pause(); micTest.el.srcObject = null; micTest = null;
+  if (!$("setScrim").hidden && setSec === "voice") renderSettings();
+}
+function meterTick() {
+  meterRaf = requestAnimationFrame(meterTick);
+  var bar = $("meterBar"); if (!bar) return;
+  var lvl = micTest ? level(micTest.an) : (inVoice && micSrc ? lastLevel : 0);
+  bar.style.width = Math.min(100, lvl / 0.15 * 100) + "%";
+  var sending = micTest ? (S.inputMode === "vad" ? lvl > S.vadLevel : pttActive) : gateOpen;
+  bar.className = sending ? "on" : "";
+}
 
 /* ================================================================ MEMBERS + READOUT */
 function renderMembers() {
@@ -761,7 +1812,7 @@ function updateReadout() {
   $("roPing").textContent = rtt == null ? "-" : rtt; $("roPing2").textContent = rtt == null ? "-" : rtt;
   $("roOnline").textContent = online.length + " / " + members.length;
   $("roVoice").textContent = !inVoice ? (voiceRoster.length ? voiceRoster.length + " in Squad" : "idle") :
-    (screenStream ? "you're live · " + $("quality").value : "in call · " + (peers.size + 1));
+    (screenStream ? "you're live · " + qualityLabel() : "in call · " + (peers.size + 1));
   $("clipCount").textContent = clipsTotal.n + " · " + fmtSize(clipsTotal.bytes);
 }
 
@@ -857,9 +1908,7 @@ function closeNav() { $("app").classList.remove("nav"); }
 $("menuBtn").addEventListener("click", function () { $("app").classList.toggle("nav"); });
 $("navScrim").addEventListener("click", closeNav);
 document.addEventListener("keydown", function (e) {
-  if (e.key === "Escape") { closeDlg(); closeNav(); $("acctMenu").hidden = true; }
-  if (e.ctrlKey && e.shiftKey && (e.key === "M" || e.key === "m")) { e.preventDefault(); toggleMute(); }
-  if (e.ctrlKey && e.shiftKey && (e.key === "D" || e.key === "d")) { e.preventDefault(); toggleDeaf(); }
+  if (e.key === "Escape" && !capturing && !e.shiftKey) { closeDlg(); closeNav(); $("acctMenu").hidden = true; $("pmenu").hidden = true; }
 });
 
 /* ================================================================ THEME: Hot Lunch (the only one for now) */
@@ -1057,7 +2106,12 @@ window.__disnuts = {
   get me() { return ME; }, get inVoice() { return inVoice; }, get peers() { return peers.size; },
   get connected() { return Array.from(peers.values()).filter(function (r) { return r.pc && r.pc.connectionState === "connected"; }).length; },
   wallCount: function () { return wall.count(); }, get online() { return online.slice(); },
-  get voiceSocket() { return vws ? vws.readyState : -1; }, get hasMic() { return !!micStream; }
+  get voiceSocket() { return vws ? vws.readyState : -1; }, get hasMic() { return micState === "ok"; },
+  get micState() { return micState; }, get voiceState() { return voiceState; }, get gateOpen() { return gateOpen; },
+  get chatSocket() { return sock ? sock.readyState : -1; }, get settings() { return JSON.parse(JSON.stringify(S)); },
+  get settingsSynced() { return settingsSynced; }, get newVersion() { return newVersion; },
+  get sinks() { var o = []; peers.forEach(function (r) { r.audioEls.forEach(function (el) { o.push(el.sinkId || ""); }); }); return o; },
+  get volumes() { var o = []; peers.forEach(function (r) { r.audioEls.forEach(function (el) { o.push(el.volume); }); }); return o; }
 };
 
 boot();
