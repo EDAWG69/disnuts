@@ -513,7 +513,7 @@ svg{display:block}
 .set-nav button.on{background:var(--bg3);border-left-color:var(--accent);color:var(--text)}
 .set-nav .grow{flex:1}
 .set-ver{font-size:9px}
-.set-body{overflow:auto;padding:18px 22px 28px;background:var(--bg0)}
+.set-body{overflow:auto;padding:18px 52px 28px 22px;background:var(--bg0)}
 .set-body h2{font:700 14px/1 var(--mono);letter-spacing:.12em;text-transform:uppercase;margin-bottom:14px}
 .set-body h3{font:600 11px/1 var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--accent);margin:22px 0 8px;padding-top:12px;border-top:1px solid var(--line)}
 .set-x{position:absolute;right:8px;top:8px;width:28px;height:28px;display:flex;align-items:center;justify-content:center;color:var(--muted);border:1px solid var(--line2);background:var(--bg2)}
@@ -583,3 +583,6 @@ svg{display:block}
   .srow input[type=range]{width:130px}
   #gearBtn span{display:none}
 }
+.invcode{font-size:12px;letter-spacing:0;max-height:140px;overflow:auto;user-select:all}
+.btn.big{height:36px;width:100%;justify-content:center;margin-top:8px;font-size:14px;letter-spacing:.12em}
+.set-nav button[hidden]{display:none}

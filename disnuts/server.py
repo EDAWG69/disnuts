@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from aiohttp import WSMsgType, web
 
-from . import __version__, auth, hangout
+from . import __version__, auth, hangout, hostadmin
 from .config import ServerConfig
 from .db import DB, normalize_channel
 
@@ -360,6 +360,7 @@ def create_app(cfg: ServerConfig, sweep_seconds: float = 5) -> web.Application:
     app.router.add_get("/ws", ws_handler)
     hangout.setup(app)
     auth.setup(app, cfg.web_dir)
+    hostadmin.setup(app)
     app.on_startup.append(_start_bg)
     app.on_cleanup.append(_stop_bg)
     return app

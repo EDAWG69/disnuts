@@ -1540,10 +1540,13 @@ function cBind(id) {
 
 function renderSettings() {
   document.querySelectorAll("#setNav [data-sec]").forEach(function (b) { b.classList.toggle("on", b.dataset.sec === setSec); });
-  var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, advanced: secAdvanced }[setSec]();
+  $("setNav").querySelector("[data-sec=host]").hidden = !(ME && ME.is_admin);
+  if (setSec === "host" && !(ME && ME.is_admin)) setSec = "voice";
+  var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, advanced: secAdvanced, host: secHost }[setSec]();
   var body = $("setBody"), top = body.scrollTop;
   body.innerHTML = h; body.scrollTop = top;
   if (setSec === "account") loadSessions();
+  if (setSec === "host") loadPeople();
   if (setSec === "advanced") { var el = $("dbgLog"); if (el) { el.textContent = LOG.join("\n"); el.scrollTop = el.scrollHeight; } }
 }
 
@@ -1624,6 +1627,38 @@ function secAccount() {
   h += '<div class="srow"><div class="sl"><div class="sh">Log out everywhere also stops old login links and the command-line key; log in again with your password.</div></div>' +
     '<div class="sctl"><button class="btn" id="sLogout">Log out</button><button class="btn danger" id="sLogoutAll">Log out of all devices</button></div></div>';
   return h;
+}
+function secHost() {
+  return '<h2>People</h2><p class="snote">Everyone with an account or a network invite. Inviting and removing change the private network, so they only work in Disnuts on the host PC.</p>' +
+    '<div class="meter-row"><button class="btn accent" id="hInvite">Invite a friend</button><span class="snote" id="hWhere"></span></div><div class="ulist" id="peopleList"><div class="urow"><span class="s">loading…</span></div></div>';
+}
+function loadPeople() {
+  api("GET", "/api/host/people").then(function (j) {
+    var el = $("peopleList"); if (!el) return;
+    $("hWhere").textContent = j.from_host_pc ? "" : "You're not on the host PC: inviting and removing are off here.";
+    $("hInvite").disabled = !j.from_host_pc;
+    el.innerHTML = j.people.map(function (p) {
+      var st = [p.is_admin ? "host" : "", p.account ? (p.has_password ? "account" : "account, no password yet") : "invited, not signed up", p.device ? p.ip : "no network invite"].filter(Boolean).join(" · ");
+      return '<div class="urow"><span class="n">' + esc(p.name) + '</span><span class="s">' + esc(st) + "</span>" +
+        (p.is_admin ? "" : '<button class="btn" data-newcode="' + esc(p.name) + '"' + (j.from_host_pc ? "" : " disabled") + ">New code</button>" +
+        '<button class="btn danger" data-remove="' + esc(p.name) + '" data-acc="' + (p.account ? 1 : 0) + '"' + (j.from_host_pc ? "" : " disabled") + ">Remove</button>") + "</div>";
+    }).join("") || '<div class="urow"><span class="s">Nobody yet.</span></div>';
+  }).catch(function (e) { var el = $("peopleList"); if (el) el.innerHTML = '<div class="urow"><span class="s">' + esc(e.message) + "</span></div>"; });
+}
+function removePerson(name, hasAccount) {
+  openDlg("REMOVE " + name.toUpperCase(),
+    "<p>Take <b>" + esc(name) + "</b> off your private network" + (hasAccount ? " and delete their Disnuts account" : "") + "? Their invite stops working. " +
+    (hasAccount ? "They're logged out right away." : "") + " Windows may ask once for admin on this PC.</p>" +
+    (hasAccount ? '<label class="pm-r" style="margin-top:10px;font:12px var(--mono)"><input type="checkbox" id="rmKeep"> keep their account (only remove the network invite)</label>' : ""),
+    '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn danger" id="rmGo">Remove</button>');
+  $("rmGo").onclick = function () {
+    var keep = $("rmKeep") && $("rmKeep").checked;
+    this.disabled = true;
+    api("POST", "/api/host/remove", { name: name, account: !keep }).then(function (j) {
+      closeDlg(); toast(name + " was removed" + (j.applied === false ? " (network change not applied yet)" : ""));
+      loadMembers(); if (setSec === "host") loadPeople();
+    }).catch(function (er) { closeDlg(); toast(er.message); });
+  };
 }
 function loadSessions() {
   api("GET", "/api/sessions").then(function (j) {
@@ -1711,6 +1746,9 @@ $("setBody").addEventListener("click", function (e) {
     if (d.current && !confirm("Log out of this window?")) return;
     api("DELETE", "/api/sessions/" + encodeURIComponent(d.endsess)).then(function (j) { if (j.was_current) location.replace("/"); else loadSessions(); }).catch(function (er) { toast(er.message); });
   }
+  else if (b.id === "hInvite") inviteFriend("");
+  else if (d.newcode) inviteFriend(d.newcode);
+  else if (d.remove) removePerson(d.remove, d.acc === "1");
   else if (b.id === "resetKeys") { if (confirm("Reset every keybind to its default?")) { S.keybinds = clone(DEFAULTS.keybinds); saveSettings(); applySettings(); renderSettings(); } }
   else if (b.id === "micTestBtn") { if (micTest) stopMicTest(); else startMicTest(); }
   else if (b.id === "askMicBtn") navigator.mediaDevices.getUserMedia({ audio: true }).then(function (st) { stopTracks(st); return refreshDevices(); }).then(renderSettings).catch(function (er) { toast("Mic: " + er.name); });
@@ -1846,7 +1884,38 @@ function newInvite() {
     $("newCode").onclick = newInvite;
   }).catch(function (e) { toast(e.message); });
 }
-$("inviteBtn").addEventListener("click", newInvite);
+$("inviteBtn").addEventListener("click", function () { inviteFriend(""); });
+
+/* host: invite a friend into the private network + server, from the app (same as `disnuts invite NAME`) */
+function inviteFriend(name) {
+  openDlg("INVITE A FRIEND",
+    '<form id="invForm"><label class="fld">Their name<input class="in" name="name" maxlength="24" autocapitalize="off" spellcheck="false" required value="' + esc(name) + '"></label>' +
+    '<div class="gate-err" id="invErr"></div><p style="font-size:12px">Adds them to your private network (Windows asks once for admin on this PC) and makes the text they paste into Disnuts. For someone already invited, this makes a fresh one.</p></form>',
+    '<button class="btn" id="invWeb" title="Only a sign-up code for the web page, for someone already on the network">Web sign-up code</button><span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn accent" id="invGo">Invite</button>');
+  var f = $("invForm");
+  function go(e) {
+    if (e) e.preventDefault();
+    var n = f.elements.name.value.trim(); if (!n) return;
+    $("invGo").disabled = true; $("invErr").textContent = ""; $("invGo").textContent = "Working… (check for a Windows prompt)";
+    api("POST", "/api/host/invite", { name: n }).then(showInviteCode).catch(function (er) {
+      if (!$("invErr")) return;
+      $("invErr").textContent = er.message; $("invGo").disabled = false; $("invGo").textContent = "Invite";
+    });
+  }
+  f.addEventListener("submit", go); $("invGo").onclick = go; $("invWeb").onclick = newInvite;
+  f.elements.name.focus();
+}
+function showInviteCode(j) {
+  openDlg("INVITE FOR " + j.name.toUpperCase(),
+    "<p>Send this to <b>" + esc(j.name) + "</b> privately (a direct text, not a group chat): it works like a password. They download Disnuts, open it, and paste it.</p>" +
+    '<div class="secret invcode" id="invCode">' + esc(j.code) + "</div>" +
+    '<button class="btn accent big" id="invCopy">Copy</button>' +
+    (j.applied ? "" : '<p class="gate-err" style="margin-top:8px">The network change isn\'t switched on yet (the Windows admin prompt was declined). Click Invite again and choose Yes, or run <code>disnuts apply-wg</code> as admin.</p>') +
+    '<dl class="kv"><dt>network address</dt><dd>' + esc(j.ip) + "</dd>" + (j.expires_at ? "<dt>sign-up works until</dt><dd>" + esc(new Date(j.expires_at * 1000).toLocaleString()) + "</dd>" : "") + "</dl>",
+    '<span></span><button class="btn" data-close="1">Done</button>', true);
+  $("invCopy").onclick = function () { copyText(j.code, this); };
+  if ($("setScrim") && !$("setScrim").hidden && setSec === "host") renderSettings();
+}
 
 function hostTools() {
   api("GET", "/api/admin/users").then(function (j) {

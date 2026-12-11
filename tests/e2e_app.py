@@ -58,7 +58,9 @@ def main():
     shots = Path(a.shots); shots.mkdir(parents=True, exist_ok=True)
     home = Path(tempfile.mkdtemp(prefix="disnuts-e2e-"))
     port = free_port()
-    env = {**os.environ, "DISNUTS_HOME": str(home), "PYTHONIOENCODING": "utf-8"}
+    # DISNUTS_WG_CONF: never let the test server see this PC's real private-network config
+    env = {**os.environ, "DISNUTS_HOME": str(home), "PYTHONIOENCODING": "utf-8",
+           "DISNUTS_WG_CONF": str(home / "no-network-here.conf"), "DISNUTS_LOCAL_DIR": str(home / "local")}
     cmd = [a.server_python, str(ROOT / "run_disnuts.py")]
     serve = cmd + ["serve", "--port", str(port), "--normal-priority"] + ([] if a.https else ["--http"])
     def start_server():
@@ -346,6 +348,18 @@ def main():
             pb.click("#pwForm .go")
             expect(pb.locator("#app")).to_be_visible(timeout=10000)
 
+            step("host: invite a friend from the app (no network on this test PC -> plain error), People list")
+            pa.click("#inviteBtn")
+            pa.fill("#invForm [name=name]", "dave"); pa.click("#invGo")
+            expect(pa.locator("#invErr")).to_contain_text("no private network on this PC", timeout=10000)
+            pa.keyboard.press("Escape")
+            assert pb.evaluate("fetch('/api/host/invite', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{\"name\":\"x\"}'}).then(r => r.status)") == 403
+            pa.keyboard.press("Control+Comma"); pa.click("#setNav [data-sec=host]")
+            expect(pa.locator("#peopleList .urow")).to_have_count(3, timeout=5000)
+            pa.screenshot(path=str(shots / "47-host-people.png"))
+            pa.keyboard.press("Escape")
+            pb.keyboard.press("Control+Comma"); expect(pb.locator("#setNav [data-sec=host]")).to_be_hidden(); pb.keyboard.press("Escape")
+
             step("old #k= link user (no password yet) is asked to pick one")
             tok = post("/api/join", {"code": invite(), "name": "oldtimer"})["token"]
             C = mk(viewport={"width": 390, "height": 800}, bypass_csp=True, is_mobile=True, has_touch=True)
@@ -384,7 +398,8 @@ def main():
                 if pg.locator("#leaveBtn").is_visible():
                     pg.click("#leaveBtn")
             bad = [e for e in errors if "favicon" not in e and "status of 401" not in e and "status of 429" not in e
-                   and "ERR_CONNECTION_REFUSED" not in e]   # the planned server restart
+                   and "ERR_CONNECTION_REFUSED" not in e   # the planned server restart
+                   and "status of 409" not in e and "status of 403" not in e]   # the planned host-invite refusals
             if bad:
                 print("\n".join(bad))
                 raise SystemExit("page errors")

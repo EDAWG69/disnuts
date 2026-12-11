@@ -94,6 +94,11 @@ It installs a systemd service (data in `/var/lib/disnuts`, capped at half a CPU 
 of RAM). Re-running it upgrades and keeps all data. `deploy/uninstall-debian.sh` removes it.
 `setup.sh` is a guided version of the same steps.
 
+The host can do the same from the app, without a terminal: **Invite** (top bar) asks for a name and
+shows the code with a Copy button; **Settings > People (host)** lists everyone with **New code** and
+**Remove**. These only work for the host account *and* only in Disnuts on the host PC itself
+(loopback or the PC's own addresses), so a friend's account can never change the host's network.
+
 ### Network
 
 Put the server and your friends on one WireGuard network and add the server's VPN address
@@ -117,6 +122,27 @@ On Windows, `disnuts.exe` (double-click, or `disnuts app`) opens the same app in
 window, and also has a terminal client: `disnuts join`, `chat`, `say`, `send`, `clips`, `get`.
 Run `disnuts --help` for the full list.
 
+## Settings, mic help and reconnecting
+
+The gear (or Ctrl+,) opens Settings: microphone and speaker choice with a level meter and a mic test,
+voice activity or push to talk (any key, key combo or mouse side button), echo/noise/gain switches,
+per-person volume and mute, sound effects (made in code, two packs or off), every keyboard shortcut
+(remappable, with conflict warnings), account (password, where you're logged in, log out everywhere)
+and Advanced (Opus bitrate/FEC/DTX, screen-share resolution/fps/bitrate/codec, a connection stats
+overlay, a local-only debug log). Settings are saved per person on the server and in the browser.
+Shortcuts work while the Disnuts window has focus; global in-game hotkeys aren't supported yet.
+
+If the microphone doesn't work, the voice bar shows **NO MIC** with the reason and a fix button. In
+the Windows app, **Reset mic permission** reopens the window with a blocked mic permission cleared
+(a blocked permission is also cleared at every start). Chat and voice reconnect by themselves after
+a network blip or a server restart.
+
+### Hotfix folder (host)
+
+Copies of `app.html`, `app.js` or `app.css` placed in the `web` folder next to `server.toml`
+(or `web_dir` in it) are served instead of the built-in ones, file by file, with no restart.
+Open windows show "A new version of Disnuts is ready" with a Reload button.
+
 ## Privacy
 
 Disnuts keeps no access log, no IP addresses, no login history and no "last seen". It does
@@ -130,7 +156,8 @@ app makes no requests to anyone but your server.
   rate-limited.
 - HTTPS uses a private certificate authority made on the host (`data/tls/ca.crt`). Keep the
   `data/tls` folder private; anyone with the CA key could impersonate the server.
-- The first user is the host (admin): they can invite, kick and reset passwords.
+- The first user is the host (admin): they can invite, kick and reset passwords. Changing the
+  private network from the app (invite, remove) also requires being on the host PC itself.
 - Run it only on a private network. It hasn't had an independent security audit.
 - Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 
