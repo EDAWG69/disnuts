@@ -976,7 +976,7 @@ var wall = (function () {
   function add(m) { if (!items.some(function (x) { return x.id === m.id; })) { items.push(m); items.sort(function (a, b) { return a.id - b.id; }); ver++; } }
   function openTag(x, y, z) {
     var carve = tool === "keytag", inp = document.createElement("input"), done = false;
-    inp.className = "tag-in"; inp.maxLength = 20; inp.placeholder = carve ? "E+C" : "was here";
+    inp.className = "tag-in"; inp.maxLength = 20; inp.placeholder = carve ? "A+B" : "was here";
     inp.style.left = Math.min(x, innerWidth - 160) + "px"; inp.style.top = (y - 11) + "px";
     document.body.appendChild(inp); inp.focus(); setTimeout(function () { if (!done) inp.focus(); }, 0);
     function fin(ok) {
