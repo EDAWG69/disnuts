@@ -1,0 +1,125 @@
+# Disnuts
+
+A private, self-hosted hangout for a few friends: voice chat, text channels, clip sharing
+(any size) and screen sharing. One of you runs the server on a home PC; everyone else opens
+it in Chrome or Edge, or with `disnuts.exe` on Windows.
+
+## v0.4: built-in private network (WireGuard, one file per friend)
+
+Friends download **one file**, `disnuts-NAME.exe`, double-click it, click **Yes** on the Windows
+prompt, and the Disnuts window opens. No WireGuard install, no Tailscale, no certificate to install.
+
+How it works:
+- The exe carries the official **WireGuardNT** driver library (`wireguard.dll`, signed by WireGuard LLC).
+  A small hidden helper runs as admin just to create a "Disnuts" network adapter with the friend's
+  key and address. Only the private subnet (e.g. `10.x.y.0/24`) goes through it; normal internet
+  traffic does not. The adapter is removed when the Disnuts window closes.
+- The window is Chrome/Edge in app mode with its own profile folder (`%LOCALAPPDATA%\Disnuts\browser`)
+  that trusts only the server's own certificate authority (`--ignore-certificate-errors-spki-list`
+  pinned to the CA key), so the mic and screen share work and the person's normal browser is unchanged.
+- First start logs them in (asks them to pick a password), or opens the sign-up form with an invite
+  filled in if they don't have an account yet.
+
+Host (Windows, with WireGuard for Windows running a tunnel from a `.conf`):
+
+```powershell
+.\build.ps1                                                    # dist\disnuts.exe (Nuitka)
+.\package-for.ps1 alice -Endpoint YOUR.PUBLIC.IP:51820          # -> release\disnuts-alice.exe
+disnuts devices                                                # who is on the network
+disnuts remove-device alice                                    # their file stops working
+```
+
+`package-for.ps1` runs `disnuts add-device` (new keys, next free address, `[Peer]` appended to the
+host `.conf` and applied live with `wg syncconf`, one UAC prompt) and `disnuts package` (appends the
+friend's profile to a copy of `dist\disnuts.exe`). Host-specific values (endpoint, addresses, keys) live
+only in the host's `.conf` and the `devices.json` next to it, never in this repo. The default `.conf`
+path is `%LOCALAPPDATA%\Programs\Disnuts\wireguard\disnuts.conf` (or `--conf` / `DISNUTS_WG_CONF`).
+**A friend's exe holds their network key and login: send it privately.**
+
+The server needs HTTPS on its private-network address: in `server.toml` set
+`tls_hosts = ["10.x.y.1"]` and `public_url = "https://10.x.y.1:7787"`.
+
+`wireguard.dll` is not in the repo (its license differs): `build.ps1` runs `fetch-wireguard-nt.ps1`,
+which downloads a pinned version from download.wireguard.com, checks its SHA-256 and the WireGuard
+LLC signature, and the DLL is only bundled into the built exe.
+
+
+- **No third-party servers.** Disnuts talks only to your own server. Voice and screen share
+  go straight between friends' browsers (WebRTC, peer-to-peer).
+- **Private network.** The server is meant to be reached over a WireGuard VPN between your
+  PCs, never opened to the internet.
+- **Small.** Python, aiohttp and SQLite. About 50 MB of RAM and almost no CPU when idle.
+
+## Host a server
+
+### Windows
+
+1. Download `disnuts.exe` (or build it, see below).
+2. Run `disnuts.exe serve`. It listens on port 7787 with HTTPS from its own certificate
+   authority. Settings: `%APPDATA%\disnuts\server.toml`. Data: `%APPDATA%\disnuts\data\`.
+3. Make an invite for each friend: `disnuts.exe invite`. Codes work once and expire.
+4. If Windows Firewall asks, allow it on **Private** networks only.
+
+### Debian / Ubuntu
+
+```
+sudo ./deploy/install-debian.sh            # port 7787; DISNUTS_PORT=NNNN to change it
+sudo disnuts-admin invite                  # make an invite code
+```
+
+It installs a systemd service (data in `/var/lib/disnuts`, capped at half a CPU and 512 MB
+of RAM). Re-running it upgrades and keeps all data. `deploy/uninstall-debian.sh` removes it.
+`setup.sh` is a guided version of the same steps.
+
+### Network
+
+Put the server and your friends on one WireGuard network and add the server's VPN address
+to `tls_hosts` and `public_url` in `server.toml`. **Never forward the port on your router.**
+
+## Join as a friend
+
+1. Join the host's WireGuard network.
+2. Trust the server's certificate once: open `https://<server>:7787/ca.crt` and install it
+   (the host can check the fingerprint with `disnuts ca`).
+3. Open `https://<server>:7787/` and sign up with your invite code, a name and a password.
+   After that, log in from any device with name and password.
+
+On Windows, `disnuts.exe` (double-click, or `disnuts app`) opens the same app in its own
+window, and also has a terminal client: `disnuts join`, `chat`, `say`, `send`, `clips`, `get`.
+Run `disnuts --help` for the full list.
+
+## Privacy
+
+Disnuts keeps no access log, no IP addresses, no login history and no "last seen". It does
+not record calls. Messages and clips are stored only on the host's server, so the host can
+read them; only invite people you trust to host. There is no analytics or telemetry, and the
+app makes no requests to anyone but your server.
+
+## Security notes
+
+- Passwords are stored as scrypt hashes; session ids are stored hashed. Wrong passwords are
+  rate-limited.
+- HTTPS uses a private certificate authority made on the host (`data/tls/ca.crt`). Keep the
+  `data/tls` folder private; anyone with the CA key could impersonate the server.
+- The first user is the host (admin): they can invite, kick and reset passwords.
+- Run it only on a private network. It hasn't had an independent security audit.
+- Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
+
+## Build
+
+Needs Python 3.13 (the version it's tested with) on Windows.
+
+```
+python -m venv .venv
+.venv\Scripts\pip install -r requirements-dev.txt
+.venv\Scripts\python -m pytest -q
+powershell -ExecutionPolicy Bypass -File .\build.ps1     # makes dist\disnuts.exe
+```
+
+On Debian you don't need to build anything: `deploy/install-debian.sh` runs from source.
+Every push is also built by GitHub Actions (`.github/workflows/build.yml`).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party components are listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

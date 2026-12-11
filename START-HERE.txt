@@ -1,0 +1,48 @@
+DISNUTS - SETUP FOR THE HOST (about 10 minutes)
+================================================
+
+You got two files from a friend:
+  disnuts-server.tar.gz   -> goes on the Debian box that will be the server
+  disnuts.exe             -> goes on your Windows PC (the app you chat in)
+
+
+PART 1 - THE DEBIAN BOX (the server)
+------------------------------------
+1. Copy disnuts-server.tar.gz to the Debian box.
+   From your Windows PC, in PowerShell (swap in your username and the box's IP):
+       scp $HOME\Downloads\disnuts-server.tar.gz <user>@<server-ip>:~
+   (A USB stick works too.)
+
+2. On the Debian box (SSH in, or at its keyboard), run:
+       tar xzf disnuts-server.tar.gz
+       cd disnuts-server
+       sudo bash setup.sh
+
+3. The setup walks you through everything:
+   - It sets up the private network and shows a login link. Open it and log in.
+   - It installs the Disnuts server, which runs in the background and starts on boot.
+   - It prints two invite codes: one for you and one for your friend.
+     Each works once and lasts 24 hours.
+
+4. Do the last steps it shows:
+   - Give your friend access to the "disnuts" machine on the private network.
+   - Send your friend their invite line.
+
+
+PART 2 - YOUR WINDOWS PC (the app)
+----------------------------------
+1. Join the same private network on this PC.
+2. Double-click disnuts.exe.
+   If Windows says "Windows protected your PC", the build isn't signed yet.
+   Click "More info", then "Run anyway".
+3. Open the server's address in the app, sign up with your invite code,
+   a name and a password.
+
+
+GOOD TO KNOW
+------------
+- Nothing is open to the internet. Don't forward any router ports.
+- No chat logging, no tracking, no analytics. Messages and clips live only on the server.
+- The server is capped at half a CPU and 512 MB of RAM so it stays out of the way.
+- More invites:  sudo disnuts-admin invite --minutes 1440
+- Is it running? systemctl status disnuts      Problems? journalctl -u disnuts -n 50

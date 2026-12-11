@@ -1,0 +1,387 @@
+"""Disnuts server: HTTP API + WebSocket on one port (aiohttp)."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import sys
+from pathlib import Path
+from urllib.parse import quote
+
+from aiohttp import WSMsgType, web
+
+from . import __version__, auth, hangout
+from .config import ServerConfig
+from .db import DB, normalize_channel
+
+CHUNK = 1 << 20  # 1 MiB
+DB_KEY = web.AppKey("db", DB)
+CFG_KEY = web.AppKey("cfg", ServerConfig)
+SOCKETS_KEY = web.AppKey("sockets", set)
+SWEEP_KEY = web.AppKey("sweep_seconds", float)
+SWEEPER_KEY = web.AppKey("sweeper", asyncio.Task)
+USER_KEY = web.RequestKey("user", object)
+PUBLIC_PATHS = {"/api/health", "/api/join"} | auth.PUBLIC
+
+
+class Conn:
+    """One live WebSocket client."""
+    __slots__ = ("ws", "user_id", "name", "channel", "watch_all")
+
+    def __init__(self, ws, user_id, name):
+        self.ws, self.user_id, self.name, self.channel = ws, user_id, name, "general"
+        self.watch_all = False   # the web app wants every channel (unread dots); the CLI wants one
+
+
+def err(msg: str, status: int = 400):
+    return web.json_response({"error": msg}, status=status)
+
+
+def human_size(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+def safe_filename(name: str) -> str:
+    name = os.path.basename(name.replace("\\", "/")).strip()
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(". ")
+    return name[:180] or "clip"
+
+
+def bearer(request: web.Request) -> str | None:
+    h = request.headers.get("Authorization", "")
+    if h.startswith("Bearer "):
+        return h[7:].strip()
+    return None
+
+
+@web.middleware
+async def auth_middleware(request: web.Request, handler):
+    path = request.path
+    if (path.startswith("/api/") and path not in PUBLIC_PATHS) or path == "/ws":
+        db = request.app[DB_KEY]
+        token = bearer(request)
+        if token:
+            row = db.user_by_token(token)
+            user = db.user(row["id"]) if row else None
+        else:   # browser: session cookie
+            user = db.user_by_session(request.cookies.get(auth.COOKIE))
+            if user and (request.method not in ("GET", "HEAD") or path == "/ws") and not auth.same_origin(request):
+                return err("cross-site request refused", 403)
+        if not user:
+            return err("not logged in (or kicked): log in again, or ask the host for a new invite", 401)
+        request[USER_KEY] = user
+    return await handler(request)
+
+
+async def broadcast_all(app: web.Application, msg: dict):
+    """To every chat socket that is the web app (presence, voice roster, stall walls)."""
+    payload = json.dumps(msg)
+    for c in list(app[SOCKETS_KEY]):
+        if c.watch_all and not c.ws.closed:
+            try:
+                await c.ws.send_str(payload)
+            except Exception:
+                pass
+
+
+def presence_msg(app) -> dict:
+    return {"type": "presence", "online": sorted({c.name for c in app[SOCKETS_KEY]}, key=str.lower)}
+
+
+async def broadcast(app: web.Application, message: dict):
+    payload = json.dumps({"type": "message", "message": message})
+    for c in list(app[SOCKETS_KEY]):
+        if (c.channel == message["channel"] or c.watch_all) and not c.ws.closed:
+            try:
+                await c.ws.send_str(payload)
+            except Exception:
+                pass
+
+
+# ---- handlers --------------------------------------------------------------
+async def ca_cert(request):
+    """The server's own CA certificate (public, not secret): devices install it once to trust HTTPS."""
+    p = request.app[CFG_KEY].tls_dir / "ca.crt"
+    if not p.exists():
+        return err("this server has no certificate authority (HTTPS is off)", 404)
+    return web.Response(body=p.read_bytes(), headers={
+        "Content-Type": "application/x-x509-ca-cert",
+        "Content-Disposition": 'attachment; filename="disnuts-ca.crt"'})
+
+
+async def health(request):
+    return web.json_response({"ok": True, "app": "disnuts", "version": __version__})
+
+
+async def join(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return err("expected JSON {code, name}")
+    from .db import InviteError
+    try:
+        token = request.app[DB_KEY].redeem_invite(str(body.get("code", "")), str(body.get("name", "")))
+    except InviteError as e:
+        return err(str(e), 403)
+    return web.json_response({"token": token, "name": str(body.get("name", "")).strip()})
+
+
+async def online(request):
+    names = sorted({c.name for c in request.app[SOCKETS_KEY]})
+    return web.json_response({"online": names})
+
+
+async def channels(request):
+    return web.json_response({"channels": request.app[DB_KEY].channels()})
+
+
+async def get_messages(request):
+    try:
+        ch = normalize_channel(request.query.get("channel"))
+        limit = int(request.query.get("limit", 50))
+        after = request.query.get("after")
+        after = int(after) if after not in (None, "") else None
+    except ValueError as e:
+        return err(str(e))
+    return web.json_response({"channel": ch, "messages": request.app[DB_KEY].messages(ch, limit, after)})
+
+
+async def post_message(request):
+    try:
+        body = await request.json()
+        ch = normalize_channel(body.get("channel"))
+        msg = request.app[DB_KEY].add_message(ch, request[USER_KEY]["name"], str(body.get("text", "")))
+    except ValueError as e:
+        return err(str(e))
+    await broadcast(request.app, msg)
+    return web.json_response({"message": msg})
+
+
+async def upload_clip(request):
+    app = request.app
+    db, cfg = app[DB_KEY], app[CFG_KEY]
+    try:
+        ch = normalize_channel(request.query.get("channel"))
+    except ValueError as e:
+        return err(str(e))
+    name = safe_filename(request.query.get("name") or "clip")
+    expected = request.headers.get("X-File-Size")
+    expected = int(expected) if expected and expected.isdigit() else None
+    cfg.clips_dir.mkdir(parents=True, exist_ok=True)
+    if expected is not None:
+        free = shutil.disk_usage(cfg.clips_dir).free
+        if expected > free - 512 * 1024 * 1024:
+            return err(f"server disk is too full for this clip ({human_size(free)} free)", 507)
+
+    clip_id = secrets.token_hex(4)
+    while db.clip(clip_id) or (cfg.clips_dir / f"{clip_id}.bin").exists():
+        clip_id = secrets.token_hex(4)
+    part = cfg.clips_dir / f"{clip_id}.part"
+    final = cfg.clips_dir / f"{clip_id}.bin"
+    hasher = hashlib.sha256()
+    size = 0
+    done = False
+    try:
+        with open(part, "wb") as f:
+            async for chunk in request.content.iter_chunked(CHUNK):
+                f.write(chunk)
+                hasher.update(chunk)
+                size += len(chunk)
+        if expected is not None and size != expected:
+            return err(f"upload incomplete: got {size} of {expected} bytes", 400)
+        os.replace(part, final)
+        done = True
+    except OSError as e:
+        return err(f"server could not save the clip: {e}", 507)
+    finally:
+        if not done:
+            part.unlink(missing_ok=True)
+
+    user = request[USER_KEY]["name"]
+    clip = db.add_clip(clip_id, name, size, hasher.hexdigest(), user, ch)
+    msg = db.add_message(ch, user, f"posted a clip: {name} ({human_size(size)})  ->  disnuts get {clip_id}",
+                         kind="clip", clip_id=clip_id)
+    await broadcast(app, msg)
+    return web.json_response({"clip": clip})
+
+
+async def list_clips(request):
+    try:
+        limit = int(request.query.get("limit", 50))
+    except ValueError:
+        return err("bad limit")
+    return web.json_response({"clips": request.app[DB_KEY].clips(limit)})
+
+
+async def download_clip(request):
+    clip = request.app[DB_KEY].clip(request.match_info["id"])
+    path = request.app[CFG_KEY].clips_dir / f"{request.match_info['id']}.bin"
+    if not clip or not path.exists():
+        return err("no clip with that id", 404)
+    ascii_name = clip["filename"].encode("ascii", "replace").decode().replace('"', "_")
+    ctype, how = "application/octet-stream", "attachment"
+    if request.query.get("inline"):   # the web app plays videos in the chat (Range requests work)
+        guess = mimetypes.guess_type(clip["filename"])[0] or ""
+        if guess.split("/")[0] in ("video", "audio") or guess in ("image/png", "image/jpeg", "image/gif", "image/webp"):
+            ctype, how = guess, "inline"
+    return web.FileResponse(path, chunk_size=256 * 1024, headers={
+        "Content-Disposition": f"{how}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(clip['filename'])}",
+        "X-Sha256": clip["sha256"],
+        "Content-Type": ctype,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=86400",
+    })
+
+
+async def ws_handler(request):
+    app = request.app
+    db = app[DB_KEY]
+    ws = web.WebSocketResponse(heartbeat=30, max_msg_size=64 * 1024)
+    await ws.prepare(request)
+    user = request[USER_KEY]
+    conn = Conn(ws, user["id"], user["name"])
+    app[SOCKETS_KEY].add(conn)
+    await broadcast_all(app, presence_msg(app))
+    try:
+        async for m in ws:
+            if m.type != WSMsgType.TEXT:
+                continue
+            try:
+                data = json.loads(m.data)
+                kind = data.get("type")
+                if kind == "join":
+                    conn.channel = normalize_channel(data.get("channel"))
+                    await ws.send_json({"type": "joined", "channel": conn.channel})
+                elif kind == "watch":   # web app: every channel + presence + voice roster + walls
+                    conn.watch_all = True
+                    await ws.send_json(presence_msg(app))
+                    await ws.send_json(hangout.voice_msg(app))
+                elif kind == "ping":
+                    await ws.send_json({"type": "pong", "t": data.get("t")})
+                elif kind == "say":
+                    ch = normalize_channel(data.get("channel") or conn.channel)
+                    msg = db.add_message(ch, conn.name, str(data.get("text", "")))
+                    await broadcast(app, msg)
+                else:
+                    await ws.send_json({"type": "error", "error": f"unknown type {kind!r}"})
+            except (ValueError, AttributeError) as e:
+                await ws.send_json({"type": "error", "error": str(e)})
+    finally:
+        app[SOCKETS_KEY].discard(conn)
+        await broadcast_all(app, presence_msg(app))
+    return ws
+
+
+async def sweeper(app: web.Application):
+    """Every few seconds: close sockets of kicked users, refresh last_seen."""
+    db = app[DB_KEY]
+    try:
+        while True:
+            await asyncio.sleep(app[SWEEP_KEY])
+            live = db.user_ids()
+            await hangout.drop_kicked(app, live)
+            for c in list(app[SOCKETS_KEY]):
+                if c.user_id not in live:
+                    app[SOCKETS_KEY].discard(c)
+                    try:
+                        await c.ws.send_json({"type": "error", "error": "you were removed from this server"})
+                        await c.ws.close()
+                    except Exception:
+                        pass
+    except asyncio.CancelledError:
+        pass
+
+
+async def _start_bg(app):
+    app[SWEEPER_KEY] = asyncio.create_task(sweeper(app))
+
+
+async def _stop_bg(app):
+    app[SWEEPER_KEY].cancel()
+    await hangout.close_all(app)
+    for c in list(app[SOCKETS_KEY]):
+        await c.ws.close()
+    app[DB_KEY].close()
+
+
+def create_app(cfg: ServerConfig, sweep_seconds: float = 5) -> web.Application:
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    cfg.clips_dir.mkdir(parents=True, exist_ok=True)
+    for stale in cfg.clips_dir.glob("*.part"):  # leftovers from a crash
+        stale.unlink(missing_ok=True)
+    app = web.Application(middlewares=[auth_middleware])
+    app[CFG_KEY] = cfg
+    app[DB_KEY] = DB(cfg.db_path)
+    app[SOCKETS_KEY] = set()
+    app[SWEEP_KEY] = sweep_seconds
+    app.router.add_get("/api/health", health)
+    app.router.add_get("/ca.crt", ca_cert)
+    app.router.add_post("/api/join", join)
+    app.router.add_get("/api/me", auth.me)
+    app.router.add_get("/api/online", online)
+    app.router.add_get("/api/channels", channels)
+    app.router.add_get("/api/messages", get_messages)
+    app.router.add_post("/api/messages", post_message)
+    app.router.add_post("/api/clips", upload_clip)
+    app.router.add_get("/api/clips", list_clips)
+    app.router.add_get("/api/clips/{id}", download_clip)
+    app.router.add_get("/ws", ws_handler)
+    hangout.setup(app)
+    auth.setup(app)
+    app.on_startup.append(_start_bg)
+    app.on_cleanup.append(_stop_bg)
+    return app
+
+
+# ---- running ---------------------------------------------------------------
+def lower_priority():
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            k = ctypes.windll.kernel32
+            k.GetCurrentProcess.restype = wintypes.HANDLE
+            k.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000)  # BELOW_NORMAL_PRIORITY_CLASS
+        else:
+            os.nice(10)
+    except Exception:
+        pass
+
+
+def run_server(cfg: ServerConfig):
+    if cfg.low_priority:
+        lower_priority()
+    from .config import base_url
+    ctx = None
+    if cfg.tls:
+        from . import tls
+        ctx = tls.ssl_context(cfg.tls_dir, cfg.tls_hosts)
+    app = create_app(cfg)
+    print(f"Disnuts server {__version__}")
+    print(f"  settings: {cfg.path}")
+    print(f"  data:     {cfg.data_dir}")
+    print(f"  listening on {cfg.host}:{cfg.port}" + (" (HTTPS, own certificate)" if ctx else " (plain HTTP)")
+          + ("  (low CPU priority)" if cfg.low_priority else ""))
+    print(f"  friends open: {base_url(cfg)}/")
+    if ctx:
+        from .tls import ca_fingerprint
+        print(f"  devices trust this once: {base_url(cfg)}/ca.crt  (or `disnuts ca --out FILE`)")
+        print(f"  CA fingerprint (SHA-256): {ca_fingerprint(cfg.tls_dir)}")
+    print("  Make invites with `disnuts invite`. Press Ctrl+C to stop.")
+    sys.stdout.flush()
+    try:
+        web.run_app(app, host=cfg.host, port=cfg.port, print=None, access_log=None, handle_signals=True,
+                    ssl_context=ctx)
+    except OSError as e:
+        raise SystemExit(f"Could not open port {cfg.port}: {e}\n"
+                         f"Something else is using it. Change `port` in {cfg.path} and try again.")

@@ -1,0 +1,406 @@
+"""SQLite storage: users, invites, messages, clips.
+
+Plain sqlite3 (stdlib). The server keeps one connection; host-side admin
+commands (invite, users, kick) open their own. WAL mode lets both coexist.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at REAL NOT NULL,
+    last_seen REAL
+);
+CREATE TABLE IF NOT EXISTS invites (
+    code_hash TEXT PRIMARY KEY,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    used_at REAL,
+    used_by TEXT
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,
+    channel TEXT NOT NULL,
+    user TEXT NOT NULL,
+    text TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'text',
+    clip_id TEXT,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel, id);
+CREATE TABLE IF NOT EXISTS hangout_codes (
+    code_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS wall_marks (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS clips (
+    id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    uploader TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+"""
+
+DEFAULT_CHANNEL = "general"
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,23}$")
+CHANNEL_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L
+MAX_TEXT = 4000
+SESSION_DAYS = 30
+PASSWORD_MIN = 8
+PASSWORD_MAX = 256
+THEMES = ("hotlunch",)   # one theme for now: Hot Lunch (the gross bathroom stall)
+MAX_WALL_MARKS = 3000
+# columns added after v0.2 (old databases get them on open)
+USER_COLUMNS = {
+    "pw_hash": "TEXT",              # scrypt$n$r$p$salt$hash, NULL = no password yet
+    "must_change": "INTEGER NOT NULL DEFAULT 0",  # 1 after a host password reset
+    "is_admin": "INTEGER NOT NULL DEFAULT 0",
+    "theme": "TEXT",
+}
+
+
+class InviteError(ValueError):
+    pass
+
+
+class AuthError(ValueError):
+    pass
+
+
+# ---- passwords (stdlib scrypt) ---------------------------------------------------
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 14, 8, 1
+
+
+def hash_password(pw: str) -> str:
+    salt = secrets.token_bytes(16)
+    h = hashlib.scrypt(pw.encode("utf-8"), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=32)
+    return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${base64.b64encode(salt).decode()}${base64.b64encode(h).decode()}"
+
+
+def verify_password(pw: str, stored: str | None) -> bool:
+    try:
+        kind, n, r, p, salt, h = (stored or "").split("$")
+        if kind != "scrypt":
+            return False
+        got = hashlib.scrypt(pw.encode("utf-8"), salt=base64.b64decode(salt), n=int(n), r=int(r), p=int(p),
+                             dklen=len(base64.b64decode(h)), maxmem=64 * 1024 * 1024)
+        return hmac.compare_digest(got, base64.b64decode(h))
+    except (ValueError, TypeError):
+        return False
+
+
+def check_password_rules(pw: str):
+    if not isinstance(pw, str) or len(pw) < PASSWORD_MIN:
+        raise AuthError(f"passwords need at least {PASSWORD_MIN} characters")
+    if len(pw) > PASSWORD_MAX:
+        raise AuthError(f"passwords can be at most {PASSWORD_MAX} characters")
+
+
+def temp_password() -> str:
+    """Easy to read out loud: 3 groups of 4 from the no-lookalikes alphabet."""
+    raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(12)).lower()
+    return f"{raw[0:4]}-{raw[4:8]}-{raw[8:12]}"
+
+
+def sha(s: str) -> str:
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def normalize_code(code: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", code.upper())
+
+
+def normalize_channel(channel: str | None) -> str:
+    c = (channel or DEFAULT_CHANNEL).strip().lstrip("#").lower()
+    if not CHANNEL_RE.match(c):
+        raise ValueError("channel names are 1-32 chars: a-z, 0-9, - and _")
+    return c
+
+
+_dummy: list[str] = []
+
+
+def _dummy_hash() -> str:
+    """A throwaway hash so a wrong name costs the same time as a wrong password."""
+    if not _dummy:
+        _dummy.append(hash_password(secrets.token_hex(8)))
+    return _dummy[0]
+
+
+class DB:
+    def __init__(self, path: str | Path):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None, timeout=10)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self):
+        have = {r[1] for r in self.conn.execute("PRAGMA table_info(users)")}
+        for col, decl in USER_COLUMNS.items():
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE users ADD COLUMN {col} {decl}")
+        # The first user (the host who made the server) is the admin unless someone already is.
+        if not self.conn.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone():
+            self.conn.execute("UPDATE users SET is_admin=1 WHERE id=(SELECT MIN(id) FROM users)")
+
+    def close(self):
+        self.conn.close()
+
+    # ---- invites / auth -------------------------------------------------
+    def create_invite(self, minutes: float = 30) -> tuple[str, float]:
+        raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(12))
+        code = f"{raw[0:4]}-{raw[4:8]}-{raw[8:12]}"
+        now = time.time()
+        expires = now + minutes * 60
+        self.conn.execute(
+            "INSERT INTO invites(code_hash, created_at, expires_at) VALUES (?,?,?)",
+            (sha(normalize_code(code)), now, expires),
+        )
+        return code, expires
+
+    def redeem_invite(self, code: str, name: str, password: str | None = None) -> str:
+        """Swap a single-use invite code for a new user token. Raises InviteError.
+
+        With a password (web sign-up) the account can log in with name + password from any device."""
+        name = (name or "").strip()
+        if not NAME_RE.match(name):
+            raise InviteError("names are 1-24 chars: letters, digits, _ . -")
+        if password is not None:
+            try:
+                check_password_rules(password)
+            except AuthError as e:
+                raise InviteError(str(e))
+        pw_hash = hash_password(password) if password is not None else None
+        now = time.time()
+        token = secrets.token_urlsafe(32)
+        c = self.conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            if c.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+                raise InviteError(f"the name '{name}' is taken, pick another")
+            cur = c.execute(
+                "UPDATE invites SET used_at=?, used_by=? WHERE code_hash=? AND used_at IS NULL AND expires_at>?",
+                (now, name, sha(normalize_code(code)), now),
+            )
+            if cur.rowcount != 1:
+                raise InviteError("invite code is wrong, already used, or expired: ask the host for a new one")
+            first = not c.execute("SELECT 1 FROM users").fetchone()
+            c.execute(
+                "INSERT INTO users(name, token_hash, created_at, last_seen, pw_hash, is_admin) VALUES (?,?,?,?,?,?)",
+                (name, sha(token), now, None, pw_hash, 1 if first else 0),
+            )
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+        return token
+
+    def user_by_token(self, token: str | None):
+        if not token:
+            return None
+        return self.conn.execute(
+            "SELECT id, name, created_at, last_seen FROM users WHERE token_hash=?", (sha(token),)
+        ).fetchone()
+
+    def touch(self, user_id: int):
+        """No-op on purpose: Disnuts doesn't track when people are around (privacy rule)."""
+
+    def user_ids(self) -> set[int]:
+        return {r[0] for r in self.conn.execute("SELECT id FROM users")}
+
+    def list_users(self):
+        return [dict(r) for r in self.conn.execute(
+            "SELECT id, name, created_at, last_seen, pw_hash IS NOT NULL AS has_password, is_admin FROM users ORDER BY id")]
+
+    def kick(self, name: str) -> bool:
+        row = self.user_by_name(name)
+        if not row:
+            return False
+        self.conn.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
+        self.conn.execute("DELETE FROM hangout_codes WHERE user_id=?", (row["id"],))
+        return self.conn.execute("DELETE FROM users WHERE id=?", (row["id"],)).rowcount > 0
+
+    # ---- accounts: passwords + browser sessions -----------------------------------
+    USER_COLS = "id, name, created_at, last_seen, pw_hash IS NOT NULL AS has_password, must_change, is_admin, theme"
+
+    def user(self, user_id: int):
+        return self.conn.execute(f"SELECT {self.USER_COLS} FROM users WHERE id=?", (user_id,)).fetchone()
+
+    def check_login(self, name: str, password: str):
+        """The user row if name + password match, else None. Same work either way."""
+        row = self.conn.execute("SELECT id, pw_hash FROM users WHERE name=?", ((name or "").strip(),)).fetchone()
+        ok = verify_password(password or "", row["pw_hash"] if row and row["pw_hash"] else _dummy_hash())
+        return self.user(row["id"]) if (ok and row and row["pw_hash"]) else None
+
+    def set_password(self, user_id: int, password: str, must_change: bool = False):
+        check_password_rules(password)
+        self.conn.execute("UPDATE users SET pw_hash=?, must_change=? WHERE id=?",
+                          (hash_password(password), 1 if must_change else 0, user_id))
+
+    def reset_password(self, name: str) -> str | None:
+        """Host tool: give the user a temporary password (they must change it) and log them out everywhere."""
+        row = self.user_by_name(name)
+        if not row:
+            return None
+        pw = temp_password()
+        self.set_password(row["id"], pw, must_change=True)
+        self.conn.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
+        return pw
+
+    def create_session(self, user_id: int, days: float = SESSION_DAYS) -> str:
+        sid = secrets.token_urlsafe(32)
+        now = time.time()
+        self.conn.execute("DELETE FROM sessions WHERE expires_at<?", (now,))
+        self.conn.execute("INSERT INTO sessions(id_hash, user_id, expires_at) VALUES (?,?,?)",
+                          (sha(sid), user_id, now + days * 86400))
+        return sid
+
+    def user_by_session(self, sid: str | None):
+        if not sid:
+            return None
+        row = self.conn.execute("SELECT user_id, expires_at FROM sessions WHERE id_hash=?", (sha(sid),)).fetchone()
+        if not row or row["expires_at"] < time.time():
+            return None
+        if row["expires_at"] - time.time() < SESSION_DAYS * 86400 / 2:   # keep active people logged in
+            self.conn.execute("UPDATE sessions SET expires_at=? WHERE id_hash=?",
+                              (time.time() + SESSION_DAYS * 86400, sha(sid)))
+        return self.user(row["user_id"])
+
+    def end_session(self, sid: str | None):
+        if sid:
+            self.conn.execute("DELETE FROM sessions WHERE id_hash=?", (sha(sid),))
+
+    def end_other_sessions(self, user_id: int, keep_sid: str | None):
+        self.conn.execute("DELETE FROM sessions WHERE user_id=? AND id_hash<>?", (user_id, sha(keep_sid or "")))
+
+    def set_theme(self, user_id: int, theme: str):
+        if theme not in THEMES:
+            raise ValueError("unknown theme")
+        self.conn.execute("UPDATE users SET theme=? WHERE id=?", (theme, user_id))
+
+    def members(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute("SELECT id, name, is_admin FROM users ORDER BY id")]
+
+    # ---- stall walls (Hot Lunch theme carvings, shared by everyone) --------------------
+    def wall_marks(self) -> list[dict]:
+        return [{"id": r["id"], "user_id": r["user_id"], **json.loads(r["data"])}
+                for r in self.conn.execute("SELECT id, user_id, data FROM wall_marks ORDER BY id")]
+
+    def add_wall_mark(self, user_id: int, mark: dict) -> dict:
+        data = json.dumps(mark, separators=(",", ":"))
+        cur = self.conn.execute("INSERT INTO wall_marks(user_id, data) VALUES (?,?)", (user_id, data))
+        self.conn.execute("DELETE FROM wall_marks WHERE id <= ?", (cur.lastrowid - MAX_WALL_MARKS,))
+        return {"id": cur.lastrowid, "user_id": user_id, **mark}
+
+    def delete_wall_mark(self, mark_id: int, user_id: int, admin: bool = False) -> bool:
+        if admin:
+            return self.conn.execute("DELETE FROM wall_marks WHERE id=?", (mark_id,)).rowcount > 0
+        return self.conn.execute("DELETE FROM wall_marks WHERE id=? AND user_id=?", (mark_id, user_id)).rowcount > 0
+
+    def clear_wall(self):
+        self.conn.execute("DELETE FROM wall_marks")
+
+    # ---- hangout one-time login codes ----------------------------------
+    def create_hangout_code(self, user_id: int, seconds: float) -> str:
+        code = secrets.token_urlsafe(24)
+        now = time.time()
+        self.conn.execute("DELETE FROM hangout_codes WHERE expires_at<?", (now,))
+        self.conn.execute("INSERT INTO hangout_codes(code_hash, user_id, expires_at) VALUES (?,?,?)",
+                          (sha(code), user_id, now + seconds))
+        return code
+
+    def redeem_hangout_code(self, code: str):
+        """One use only: returns the user row (id, name) or None."""
+        if not code:
+            return None
+        row = self.conn.execute(
+            "DELETE FROM hangout_codes WHERE code_hash=? AND expires_at>? RETURNING user_id", (sha(code), time.time())
+        ).fetchone()
+        if not row:
+            return None
+        return self.conn.execute("SELECT id, name FROM users WHERE id=?", (row[0],)).fetchone()
+
+    def user_by_name(self, name: str):
+        return self.conn.execute("SELECT id, name FROM users WHERE name=?", (name,)).fetchone()
+
+    # ---- messages --------------------------------------------------------
+    def add_message(self, channel: str, user: str, text: str, kind: str = "text", clip_id: str | None = None) -> dict:
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("empty message")
+        if len(text) > MAX_TEXT:
+            raise ValueError(f"message too long (max {MAX_TEXT} chars)")
+        now = time.time()
+        cur = self.conn.execute(
+            "INSERT INTO messages(channel, user, text, kind, clip_id, created_at) VALUES (?,?,?,?,?,?)",
+            (channel, user, text, kind, clip_id, now),
+        )
+        return {"id": cur.lastrowid, "channel": channel, "user": user, "text": text,
+                "kind": kind, "clip_id": clip_id, "created_at": now}
+
+    def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list[dict]:
+        limit = max(1, min(int(limit), 500))
+        if after is not None:
+            rows = self.conn.execute(
+                "SELECT * FROM messages WHERE channel=? AND id>? ORDER BY id LIMIT ?", (channel, after, limit)
+            ).fetchall()
+            return [dict(r) for r in rows]
+        rows = self.conn.execute(
+            "SELECT * FROM messages WHERE channel=? ORDER BY id DESC LIMIT ?", (channel, limit)
+        ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def channels(self) -> list[dict]:
+        rows = {r["channel"]: dict(r) for r in self.conn.execute(
+            "SELECT channel, COUNT(*) AS messages, MAX(created_at) AS last_at FROM messages GROUP BY channel"
+        )}
+        rows.setdefault(DEFAULT_CHANNEL, {"channel": DEFAULT_CHANNEL, "messages": 0, "last_at": None})
+        return sorted(rows.values(), key=lambda r: r["channel"])
+
+    # ---- clips -----------------------------------------------------------
+    def add_clip(self, clip_id, filename, size, sha256, uploader, channel) -> dict:
+        now = time.time()
+        self.conn.execute(
+            "INSERT INTO clips(id, filename, size, sha256, uploader, channel, created_at) VALUES (?,?,?,?,?,?,?)",
+            (clip_id, filename, size, sha256, uploader, channel, now),
+        )
+        return self.clip(clip_id)
+
+    def clip(self, clip_id: str):
+        r = self.conn.execute("SELECT * FROM clips WHERE id=?", (clip_id,)).fetchone()
+        return dict(r) if r else None
+
+    def clips(self, limit: int = 50) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM clips ORDER BY created_at DESC LIMIT ?", (max(1, min(int(limit), 1000)),)
+        )]

@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="hotlunch">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Disnuts</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<!-- login / sign up / set password -->
+<div class="gate-screen" id="gate" hidden>
+  <div class="gate-box">
+    <div class="hd"><div class="brand">DIS<b>/</b>NUTS</div><span class="lbl" id="gateSub">private server</span></div>
+    <div class="gate-tabs" id="gateTabs">
+      <button type="button" data-tab="login" class="on">Log in</button>
+      <button type="button" data-tab="signup">Sign up</button>
+    </div>
+    <form class="gate-form" id="loginForm" autocomplete="on">
+      <label>Name<input name="name" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <div class="gate-err" id="loginErr"></div>
+      <button class="go" type="submit">LOG IN</button>
+      <div class="note">Forgot it? Ask the host to reset your password.</div>
+    </form>
+    <form class="gate-form" id="signupForm" hidden autocomplete="on">
+      <label>Invite code<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" required></label>
+      <label>Name<input name="name" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="24" required></label>
+      <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+      <label>Password again<input name="password2" type="password" autocomplete="new-password" minlength="8" required></label>
+      <div class="gate-err" id="signupErr"></div>
+      <button class="go" type="submit">SIGN UP</button>
+      <div class="note">The host gives you a one-time invite code. Names: letters, digits, _ . -</div>
+    </form>
+    <form class="gate-form" id="pwForm" hidden autocomplete="on">
+      <div class="note" id="pwNote">Pick a password so you can log in from any device.</div>
+      <input name="name" autocomplete="username" hidden>
+      <label>New password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+      <label>New password again<input name="password2" type="password" autocomplete="new-password" minlength="8" required></label>
+      <div class="gate-err" id="pwErr"></div>
+      <button class="go" type="submit">SAVE PASSWORD</button>
+    </form>
+  </div>
+</div>
+
+<div class="app" id="app" hidden>
+  <header class="top">
+    <button class="menu-btn" id="menuBtn" aria-label="Channels">
+      <svg width="14" height="12" viewBox="0 0 14 12"><path d="M0 1h14M0 6h14M0 11h14" stroke="currentColor" stroke-width="1.5"/></svg>
+    </button>
+    <div class="brand">DIS<b>/</b>NUTS</div>
+    <div class="grow"></div>
+    <button class="btn" id="hostBtn" hidden>Host tools</button>
+    <button class="btn accent" id="inviteBtn" hidden>
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 8a3 3 0 1 0 0-.01M9 8h6M13 6v4"/></svg>
+      <span>Invite</span>
+    </button>
+    <div class="acct">
+      <button class="btn" id="acctBtn"><span id="acctName">me</span> &#9662;</button>
+      <div class="acct-menu" id="acctMenu" hidden>
+        <button id="pwChangeBtn">Change password</button>
+        <button id="logoutBtn">Log out</button>
+      </div>
+    </div>
+  </header>
+
+  <aside class="rail" id="rail">
+    <div class="server">
+      <h1><span class="glyph" id="glyph" aria-hidden="true"></span>DISNUTS</h1>
+      <span class="lbl" id="memberCount">members</span>
+      <span class="latch" aria-hidden="true"></span>
+    </div>
+    <nav class="chs" id="chs"></nav>
+    <div class="graffiti" aria-hidden="true"><span class="g1">kilroy was here</span><br><span class="g2">nuts 2</span><span class="tally"></span></div>
+    <div class="dock" id="dock" hidden>
+      <div class="conn">
+        <span class="dot"></span>
+        <div><div class="t" id="dockT">Voice connected</div><div class="s" id="dockSub">Squad</div></div>
+      </div>
+      <div class="ctrls">
+        <button class="ctrl" id="muteBtn" title="Mute"><span class="ic"></span><span>Mute</span></button>
+        <button class="ctrl" id="deafBtn" title="Deafen"><span class="ic"></span><span>Deafen</span></button>
+        <button class="ctrl share" id="shareBtn" title="Share screen"><span class="ic"></span><span>Share</span></button>
+        <button class="ctrl leave" id="leaveBtn" title="Leave"><span class="ic"></span><span>Leave</span></button>
+      </div>
+    </div>
+    <div class="me">
+      <div class="av e" id="meAv">?</div>
+      <div><div class="n" id="meName">-</div><div class="u" id="meState">online</div></div>
+      <span class="theme-pick" title="Theme"><span class="lbl">theme</span><span class="lbl" style="font-size:10px;color:var(--text2)">Hot Lunch</span></span>
+    </div>
+  </aside>
+  <div class="navscrim" id="navScrim"></div>
+
+  <main class="main" id="main">
+    <div class="chead">
+      <span class="h" id="chName"># general</span>
+      <span class="topic" id="chTopic"></span>
+      <span class="grow"></span>
+      <span class="lbl" id="chCount"></span>
+    </div>
+
+    <section class="stage" id="stage">
+      <div class="bar">
+        <span class="lbl">Voice</span>
+        <span class="t">Squad</span>
+        <span class="grow"></span>
+        <label class="vctl" title="Mic gate: your mic only sends while you're louder than this. Raise it if people hear breathing or room noise."><span class="lbl-t">GATE</span><input id="gateLvl" type="range" min="0" max="0.15" step="0.005"></label>
+        <label class="vctl" title="Screen share quality"><select id="quality">
+          <option value="720p30">720p 30</option>
+          <option value="1080p30" selected>1080p 30</option>
+          <option value="1080p60">1080p 60</option>
+        </select></label>
+        <span class="timer" id="vTimer">00:00</span>
+        <span class="sctrls" id="sctrls">
+          <button class="sc" data-proxy="muteBtn" title="Mute"></button>
+          <button class="sc" data-proxy="deafBtn" title="Deafen"></button>
+          <button class="sc" data-proxy="shareBtn" title="Share screen"></button>
+          <button class="sc" data-proxy="leaveBtn" title="Leave"></button>
+        </span>
+      </div>
+      <div class="tiles" id="tiles"></div>
+    </section>
+
+    <div class="msgs" id="msgs"></div>
+
+    <div class="composer">
+      <div class="cbox">
+        <button class="attach" id="attachBtn" title="Attach clip"><svg class="tp" viewBox="0 0 9 8" shape-rendering="crispEdges" aria-hidden="true"><rect x="0" y="0" width="6" height="8" fill="#f7f7f2"/><rect x="0" y="0" width="6" height="1" fill="#1b2430"/><rect x="0" y="7" width="6" height="1" fill="#1b2430"/><rect x="0" y="0" width="1" height="8" fill="#1b2430"/><rect x="5" y="0" width="1" height="8" fill="#1b2430"/><rect x="2" y="3" width="2" height="2" fill="#1b2430"/><rect x="6" y="1" width="3" height="7" fill="#f7f7f2"/><rect x="8" y="1" width="1" height="7" fill="#1b2430"/><rect x="6" y="7" width="3" height="1" fill="#1b2430"/></svg>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="3.5" width="9" height="9"/><path d="M10.5 6.5l4-2v7l-4-2"/></svg>
+        </button>
+        <input type="file" id="fileIn" multiple hidden>
+        <input id="input" autocomplete="off" maxlength="4000" placeholder="Message #general">
+        <button class="send" id="sendBtn">SEND</button>
+      </div>
+      <div class="hint"><button class="carve-tg" id="carveTg" title="Carve the stall walls"><svg viewBox="0 0 12 4" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="1" y="0" width="1" height="1"/><rect x="2" y="0" width="1" height="1"/><rect x="3" y="0" width="1" height="1"/><rect x="0" y="1" width="1" height="1"/><rect x="4" y="1" width="1" height="1"/><rect x="5" y="1" width="1" height="1"/><rect x="6" y="1" width="1" height="1"/><rect x="7" y="1" width="1" height="1"/><rect x="8" y="1" width="1" height="1"/><rect x="9" y="1" width="1" height="1"/><rect x="10" y="1" width="1" height="1"/><rect x="11" y="1" width="1" height="1"/><rect x="0" y="2" width="1" height="1"/><rect x="4" y="2" width="1" height="1"/><rect x="7" y="2" width="1" height="1"/><rect x="9" y="2" width="1" height="1"/><rect x="1" y="3" width="1" height="1"/><rect x="2" y="3" width="1" height="1"/><rect x="3" y="3" width="1" height="1"/></svg>Carve</button><span>Enter to send · drop a clip anywhere to upload</span><span class="ro-mini"><span class="dot"></span>Private · own server · <span id="roPing2">-</span> ms</span></div>
+    </div>
+  </main>
+
+  <aside class="side">
+    <section>
+      <div class="lbl" id="memLbl">Members</div>
+      <div id="memList"></div>
+    </section>
+    <section>
+      <div class="lbl">Shortcuts</div>
+      <dl class="kv">
+        <dt>mute</dt><dd>Ctrl+Shift+M</dd>
+        <dt>deafen</dt><dd>Ctrl+Shift+D</dd>
+        <dt>fullscreen</dt><dd>double-click</dd>
+      </dl>
+    </section>
+    <div class="graffiti" aria-hidden="true"><span class="g1">for a good time call ext. 7787</span></div>
+    <div class="doodle" aria-hidden="true"></div>
+    <div class="readout" id="readout">
+      <div class="ro-h"><span class="dot" id="roDot"></span><span id="roHead">PRIVATE · OWN SERVER</span></div>
+      <dl class="ro-g">
+        <dt>host</dt><dd id="roHost">-</dd>
+        <dt>addr</dt><dd id="roAddr">-</dd>
+        <dt>link</dt><dd id="roLink">-</dd>
+        <dt>ping</dt><dd><span id="roPing">-</span> ms</dd>
+        <dt>online</dt><dd id="roOnline">-</dd>
+        <dt>voice</dt><dd id="roVoice">idle</dd>
+        <dt>clips</dt><dd id="clipCount">-</dd>
+      </dl>
+    </div>
+  </aside>
+</div>
+
+<!-- dialogs -->
+<div class="scrim" id="scrim">
+  <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgT">
+    <div class="hd"><b id="dlgT">DISNUTS</b><button class="x" id="dlgX" aria-label="Close">
+      <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="1.4"/></svg></button></div>
+    <div class="bd" id="dlgBody"></div>
+    <div class="ft" id="dlgFt"></div>
+  </div>
+</div>
+<div class="drop-hint" id="dropHint" hidden><div>DROP TO UPLOAD</div></div>
+<div class="toast" id="toast"></div>
+<div id="audios" hidden></div>
+<canvas id="wallCanvas" aria-hidden="true"></canvas>
+<div class="wallbar" id="wallbar" hidden>
+  <span class="t">WALL</span>
+  <button data-tool="key" class="on" title="Scratch lines into the paint">Key</button>
+  <button data-tool="keytag" title="Carve letters">Key ABC</button>
+  <span class="sep"></span>
+  <button data-tool="marker" title="Sharpie lines">Sharpie</button>
+  <button data-tool="markertag" title="Sharpie text">Sharpie ABC</button>
+  <button class="sw on" data-color="#1b2430" style="--sw:#1b2430" title="Navy"></button>
+  <button class="sw" data-color="#b3362b" style="--sw:#b3362b" title="Red"></button>
+  <button class="sw" data-color="#2a5fa8" style="--sw:#2a5fa8" title="Blue"></button>
+  <span class="sep"></span>
+  <button data-w="1" class="on">Thin</button>
+  <button data-w="2">Thick</button>
+  <span class="sep"></span>
+  <button id="wUndo" title="Take back your last mark">Undo</button>
+  <button id="wRepaint" title="Paint over all carvings and marker (for everyone)">Repaint</button>
+  <button id="wDone">Done</button>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

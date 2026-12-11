@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disnuts: a private hangout for you and your friends</title>
+<meta name="description" content="Disnuts is a free, open-source, self-hosted voice, chat, clip and screen-share app for a few friends. No accounts with any company, no tracking.">
+<style>
+:root{--wall:#d8cfb8;--wall2:#cbbf9f;--ink:#22201b;--dim:#5a5242;--rivet:#8f8570;--red:#b3362b;--green:#3c8a4f;--tile:#eef1ee}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.55 "Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--tile);
+ background-image:linear-gradient(#cfd6d2 1px,transparent 1px),linear-gradient(90deg,#cfd6d2 1px,transparent 1px);background-size:34px 34px}
+.stall{max-width:880px;margin:0 auto;background:var(--wall);min-height:100vh;border-left:14px solid var(--wall2);border-right:14px solid var(--wall2);
+ box-shadow:inset 18px 0 0 -14px var(--rivet),0 0 0 2px #a89d82;position:relative;padding:0 48px 60px}
+.stall::before,.stall::after{content:"";position:absolute;top:0;bottom:0;width:6px;background:radial-gradient(circle,var(--rivet) 2.5px,transparent 3px) 0 0/6px 46px repeat-y}
+.stall::before{left:10px}.stall::after{right:10px}
+header{padding:54px 0 18px;display:flex;justify-content:space-between;align-items:flex-start;gap:20px;flex-wrap:wrap}
+.logo{font:800 44px/1 "Courier New",monospace;letter-spacing:.06em}
+.logo span{color:var(--red)}
+.latch{font:12px/1 "Courier New",monospace;letter-spacing:.1em;display:flex;align-items:center;gap:8px}
+.latch b{background:var(--green);color:#f6fff7;padding:5px 8px;border:1px solid #2c6a3c}
+.tag{font-size:21px;margin:6px 0 26px;color:var(--dim)}
+.btn{display:inline-block;background:var(--ink);color:#f3eedf;text-decoration:none;font-weight:700;padding:14px 26px;border:2px solid #000;box-shadow:4px 4px 0 #8f8570;margin:4px 12px 8px 0}
+.btn.alt{background:transparent;color:var(--ink)}
+.btn:hover{transform:translate(1px,1px);box-shadow:3px 3px 0 #8f8570}
+h2{font:700 15px/1 "Courier New",monospace;letter-spacing:.12em;text-transform:uppercase;margin:44px 0 12px;border-top:2px dashed #a89d82;padding-top:22px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.card{background:#e7e0cd;border:1px solid #b5aa8e;padding:14px 16px}
+.card b{display:block;margin-bottom:4px}
+ol li{margin:6px 0}
+code{background:#e7e0cd;padding:1px 5px;font-size:14px}
+.carve{position:absolute;font:13px "Courier New",monospace;color:#a39880;transform:rotate(-5deg);pointer-events:none}
+footer{margin-top:50px;font-size:13px;color:var(--dim)}
+footer a{color:var(--ink)}
+@media(max-width:600px){.stall{padding:0 22px 40px;border-width:8px}.logo{font-size:34px}.carve{display:none}}
+</style>
+</head>
+<body>
+<div class="stall">
+<div class="carve" style="top:150px;right:60px">kilroy was here</div>
+<div class="carve" style="top:640px;left:30px;transform:rotate(4deg)">|||| |||| ||</div>
+<header>
+ <div><div class="logo">DIS<span>/</span>NUTS</div></div>
+ <div class="latch">STALL <b>VACANT</b></div>
+</header>
+<p class="tag">A private hangout for you and a few friends: voice, chat, clips and screen share, running on your own PC.</p>
+<a class="btn" href="https://github.com/EDAWG69/disnuts/releases/latest">Download for Windows</a>
+<a class="btn alt" href="https://github.com/EDAWG69/disnuts">Source code</a>
+
+<h2>What it does</h2>
+<div class="grid">
+ <div class="card"><b>Voice chat</b>Talk in a voice channel, with a noise gate so nobody hears you breathing.</div>
+ <div class="card"><b>Screen share</b>Stream your game at up to 1080p 60fps, with game sound.</div>
+ <div class="card"><b>Text and clips</b>Channels for chat, and drag in game clips of any size. They play right in the chat.</div>
+ <div class="card"><b>Hot Lunch theme</b>The whole app is a high school bathroom stall. Carve your initials into the walls.</div>
+</div>
+
+<h2>Why it's different</h2>
+<div class="grid">
+ <div class="card"><b>No company in the middle</b>One of you hosts it at home. Your chats, voice and clips never touch anyone else's servers.</div>
+ <div class="card"><b>No tracking</b>No ads, no analytics, no scanning or logging of what you say.</div>
+ <div class="card"><b>Invisible to strangers</b>A built-in private network (WireGuard) means your PC doesn't even answer anyone without a key.</div>
+ <div class="card"><b>Free and open source</b>MIT licensed. Read the code, change it, run it yourself.</div>
+</div>
+
+<h2>How to get on</h2>
+<p><b>If a friend invited you:</b> they send you your own file, <code>disnuts-YOURNAME.exe</code>. Double-click it, click Yes on the Windows prompt, pick a password. That's it. Keep that file private: it's your key.</p>
+<p><b>If you want to host:</b></p>
+<ol>
+ <li>Download Disnuts and run it on the PC that'll host (one that's usually on).</li>
+ <li>Forward one port on your router (UDP 51820) to that PC.</li>
+ <li>Run <code>package-for.ps1 NAME</code> for each friend and send them the file it makes.</li>
+</ol>
+<p>Full setup steps are in the <a href="https://github.com/EDAWG69/disnuts#readme">README</a>.</p>
+
+<footer>
+ Disnuts is a hobby project, not affiliated with any company. Windows may warn about it because it's new and unsigned. Found a security problem? Report it privately through <a href="https://github.com/EDAWG69/disnuts/security">GitHub</a>.
+</footer>
+</div>
+</body>
+</html>

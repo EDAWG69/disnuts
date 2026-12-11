@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disnuts hangout</title>
+<style>
+  :root {
+    --navy: #0b1726; --navy2: #102238; --green: #0f2a22; --green2: #143a2e;
+    --teal: #1fb5a3; --teal-dim: #13695f; --text: #d4e6e1; --muted: #7f9c97;
+    --red: #d0574f; --line: #1f3a4a;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  }
+  * { box-sizing: border-box; border-radius: 0 !important; }
+  html, body { margin: 0; height: 100%; background: var(--navy); color: var(--text);
+    font: 14px/1.4 system-ui, "Segoe UI", sans-serif; }
+  body { display: grid; grid-template-rows: auto 1fr; }
+  header { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 12px;
+    background: var(--green); border-bottom: 2px solid var(--teal-dim); }
+  header .brand { font-family: var(--mono); font-weight: 700; letter-spacing: .08em; color: var(--teal);
+    margin-right: 12px; text-transform: uppercase; }
+  button, select { font-family: var(--mono); font-size: 13px; text-transform: uppercase; letter-spacing: .04em;
+    background: var(--navy2); color: var(--text); border: 1px solid var(--teal-dim); padding: 7px 12px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--teal); color: #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.on { background: var(--teal-dim); border-color: var(--teal); color: #fff; }
+  button.warn { border-color: var(--red); color: #f3c5c1; }
+  .label { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  #status { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-left: auto; }
+  main { display: grid; grid-template-columns: 260px 1fr; min-height: 0; }
+  aside { background: var(--navy2); border-right: 1px solid var(--line); padding: 12px; overflow: auto; }
+  #people { list-style: none; margin: 8px 0 16px; padding: 0; }
+  #people li { display: grid; grid-template-columns: 12px 1fr auto; gap: 8px; align-items: center;
+    padding: 8px; margin-bottom: 4px; background: var(--green); border: 1px solid var(--line); border-left: 3px solid var(--line); }
+  #people li.speaking { border-left-color: var(--teal); background: var(--green2); }
+  #people .dot { width: 10px; height: 10px; background: var(--line); }
+  #people li.speaking .dot { background: var(--teal); }
+  #people .name { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #people .tags { font-family: var(--mono); font-size: 11px; color: var(--muted); text-align: right; }
+  #people .tags .muted { color: var(--red); }
+  #people button { padding: 2px 6px; font-size: 11px; }
+  #people input[type=range] { grid-column: 2 / 4; width: 100%; accent-color: var(--teal); }
+  #stage { position: relative; display: grid; grid-template-rows: auto 1fr; min-height: 0; background: var(--navy); }
+  #stagebar { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  #screenwrap { position: relative; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 8px; }
+  #screen { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; background: #08121d; display: none; }
+  #screen:fullscreen { background: #08121d; }
+  #empty { font-family: var(--mono); color: var(--muted); text-align: center; padding: 24px; max-width: 520px; }
+  #empty b { color: var(--teal); }
+  .notice { font-family: var(--mono); font-size: 12px; padding: 8px; margin-top: 12px; border: 1px solid var(--line); background: var(--green); color: var(--muted); }
+  .notice.err { border-color: var(--red); color: #f3c5c1; }
+  #audios { display: none; }
+  @media (max-width: 700px) { main { grid-template-columns: 1fr; grid-template-rows: auto 1fr; } aside { border-right: 0; border-bottom: 1px solid var(--line); } }
+.gate{display:inline-flex;align-items:center;gap:6px;font:11px Consolas,monospace;letter-spacing:1px;color:#9fb3c2}
+.gate input{width:90px;accent-color:#e8c46a}
+.joinform{display:flex;flex-direction:column;gap:12px;width:300px;margin:0 auto;text-align:left;font-family:Consolas,monospace}
+.joinform .jf-title{font-size:15px;letter-spacing:2px;color:#e8c46a}
+.joinform label{display:flex;flex-direction:column;gap:4px;font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#9fb3c2}
+.joinform input{background:#0f1c2a;color:#e6edf2;border:1px solid #2f4a5e;border-radius:0;padding:9px 10px;font:14px Consolas,monospace}
+.joinform input:focus{outline:1px solid #e8c46a}
+.joinform button{background:#e8c46a;color:#10202c;border:0;border-radius:0;padding:10px;font:bold 13px Consolas,monospace;letter-spacing:2px;cursor:pointer}
+.joinform .jf-note{font-size:11px;color:#7d93a3}
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">Disnuts // hangout</span>
+  <button id="join" disabled>Join</button>
+  <button id="leave" disabled>Leave</button>
+  <button id="mic" disabled>Mic on</button>
+  <label class="gate" title="Mic gate: your mic only sends when you are louder than this. Raise it if people hear breathing or background noise.">GATE <input id="gate" type="range" min="0" max="0.15" step="0.005"></label>
+  <select id="quality" title="Screen share quality">
+    <option value="720p30">720p 30</option>
+    <option value="1080p30" selected>1080p 30</option>
+    <option value="1080p60">1080p 60</option>
+  </select>
+  <button id="share" disabled>Share screen</button>
+  <span id="status">starting</span>
+</header>
+<main>
+  <aside>
+    <div class="label">In the call</div>
+    <ul id="people"></ul>
+    <div class="label">You</div>
+    <div id="me" style="font-family:var(--mono);margin-top:4px">-</div>
+    <div id="notices"></div>
+  </aside>
+  <section id="stage">
+    <div id="stagebar">
+      <span class="label">Watching</span>
+      <span id="watching" style="font-family:var(--mono)">nobody</span>
+      <span style="flex:1"></span>
+      <button id="fullscreen" disabled>Fullscreen</button>
+    </div>
+    <div id="screenwrap">
+      <video id="screen" autoplay playsinline muted></video>
+      <div id="empty">No one is sharing. Press <b>Share screen</b> to show yours.<br><br>Sound from a shared screen comes through when the share dialog offers "Share audio" (tab or whole screen in Chrome/Edge).</div>
+    </div>
+  </section>
+</main>
+<div id="audios"></div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const QUALITY = {
+  "720p30":  { w: 1280, h: 720,  fps: 30, bitrate: 4_000_000 },
+  "1080p30": { w: 1920, h: 1080, fps: 30, bitrate: 8_000_000 },
+  "1080p60": { w: 1920, h: 1080, fps: 60, bitrate: 12_000_000 },
+};
+// Over the private VPN every browser reaches the others directly: no STUN/TURN, no third parties.
+const RTC_CONFIG = { iceServers: [] };
+
+let session = null, myName = null, myId = null, ws = null;
+let micStream = null, micOn = true, screenStream = null;
+// ---- mic gate: only send the mic while you are louder than the GATE slider (kills breathing / room noise).
+// All local: the level is measured in this browser and never sent or saved anywhere.
+let rawMic = null, gateTimer = null;
+let gateLevel = parseFloat(localStorage.getItem("disnuts-gate") ?? "0.04");
+function gateMic(raw) {
+  const src = audioCtx.createMediaStreamSource(raw);
+  const an = audioCtx.createAnalyser(); an.fftSize = 512; src.connect(an);
+  const gain = audioCtx.createGain(); gain.gain.value = 0;
+  const dest = audioCtx.createMediaStreamDestination();
+  src.connect(gain); gain.connect(dest);
+  let open = false, lastLoud = 0;
+  gateTimer = setInterval(() => {
+    const now = performance.now();
+    if (level(an) > gateLevel) lastLoud = now;
+    const want = gateLevel <= 0 || now - lastLoud < 350;   // stay open 350 ms after you stop, so words don't get clipped
+    if (want !== open) {
+      open = want;
+      gain.gain.setTargetAtTime(open ? 1 : 0, audioCtx.currentTime, open ? 0.005 : 0.06);
+    }
+  }, 20);
+  return dest.stream;
+}
+let audioCtx = null;
+const peers = new Map();   // id -> peer record
+let watchingId = null;     // peer id whose screen is on stage, or "me"
+
+function status(t) { $("status").textContent = t; }
+function notice(text, err) {
+  const d = document.createElement("div");
+  d.className = "notice" + (err ? " err" : "");
+  d.textContent = text;
+  $("notices").prepend(d);
+  while ($("notices").children.length > 4) $("notices").lastChild.remove();
+}
+
+// ---- login: swap the one-time code in the link for a session --------------------
+async function login() {
+  // #k=<token>: a "remember me" link from the host. Keep the login in this browser and drop it from the address bar.
+  const k = location.hash.match(/[#&]k=([^&]+)/);
+  if (k) {
+    localStorage.setItem("disnuts-token", decodeURIComponent(k[1]));
+    sessionStorage.removeItem("disnuts-session");
+    history.replaceState(null, "", location.pathname);
+  }
+  const m = location.hash.match(/[#&]t=([^&]+)/);
+  if (m) {
+    history.replaceState(null, "", location.pathname);   // the code works once; drop it from the address bar
+    try {
+      const r = await fetch("/hangout/session", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: decodeURIComponent(m[1]) }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || r.status);
+      sessionStorage.setItem("disnuts-session", JSON.stringify(j));
+    } catch (e) { notice("Login failed: " + e.message, true); }
+  }
+  if (!sessionStorage.getItem("disnuts-session") && localStorage.getItem("disnuts-token")) {
+    try { await sessionFromToken(localStorage.getItem("disnuts-token")); }
+    catch (e) { localStorage.removeItem("disnuts-token"); notice("Your saved login stopped working (" + e.message + "). Join again with a new invite code.", true); }
+  }
+  const saved = sessionStorage.getItem("disnuts-session");
+  if (!saved) {
+    status("not logged in");
+    showJoinForm();
+    return;
+  }
+  ({ session, name: myName } = JSON.parse(saved));
+  $("me").textContent = myName;
+  if (!window.isSecureContext || !navigator.mediaDevices) {
+    notice("This page isn't on HTTPS or localhost, so the browser blocks the mic and screen share. See the Disnuts README, 'Hangout'.", true);
+  }
+  $("join").disabled = false;
+  status("ready");
+}
+
+// ---- browser-only join: invite code + name -> token (kept in this browser) -> session --
+async function sessionFromToken(token) {
+  const r = await fetch("/api/hangout/code", { method: "POST", headers: { "Authorization": "Bearer " + token } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  const s = await fetch("/hangout/session", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: j.code }) });
+  const sj = await s.json().catch(() => ({}));
+  if (!s.ok) throw new Error(sj.error || s.status);
+  sessionStorage.setItem("disnuts-session", JSON.stringify(sj));
+}
+
+function showJoinForm() {
+  const box = $("empty");
+  box.innerHTML = "";
+  const f = document.createElement("form");
+  f.className = "joinform";
+  f.innerHTML =
+    '<div class="jf-title">JOIN DISNUTS</div>' +
+    '<label>Invite code<input name="code" autocomplete="off" placeholder="XXXX-XXXX-XXXX" required></label>' +
+    '<label>Your name<input name="name" autocomplete="off" maxlength="32" required></label>' +
+    '<button type="submit">Join</button>' +
+    '<div class="jf-note">First time only. This browser remembers you after this.</div>';
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const btn = f.querySelector("button");
+    btn.disabled = true;
+    try {
+      const r = await fetch("/api/join", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: f.elements.code.value.trim(), name: f.elements.name.value.trim() }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || r.status);
+      localStorage.setItem("disnuts-token", j.token);
+      await sessionFromToken(j.token);
+      box.textContent = "";
+      await login();
+    } catch (e) {
+      notice("Couldn't join: " + e.message, true);
+      btn.disabled = false;
+    }
+  };
+  box.appendChild(f);
+}
+
+// ---- join / leave --------------------------------------------------------------------
+async function join() {
+  $("join").disabled = true;
+  audioCtx = audioCtx || new AudioContext();
+  try {
+    rawMic = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+    micStream = gateMic(rawMic);
+    micStream.getAudioTracks().forEach(t => t.enabled = micOn);
+  } catch (e) {
+    micStream = null;
+    notice("No microphone (" + e.name + "). You can still listen, but the connection may fail until the mic is allowed.", true);
+  }
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/hangout/ws?s=${encodeURIComponent(session)}`);
+  status("connecting");
+  ws.onmessage = (ev) => onServer(JSON.parse(ev.data));
+  ws.onclose = () => {
+    if (ws) { notice("Disconnected from the server.", true); leave(); }
+  };
+  ws.onerror = () => status("connection error");
+}
+
+function leave() {
+  const sock = ws; ws = null;
+  if (sock && sock.readyState <= 1) sock.close();
+  stopShare(true);
+  for (const id of [...peers.keys()]) dropPeer(id);
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  if (rawMic) rawMic.getTracks().forEach(t => t.stop());
+  if (gateTimer) clearInterval(gateTimer);
+  micStream = null; rawMic = null; gateTimer = null; meAnalyser = null; myId = null;
+  $("join").disabled = !session; $("leave").disabled = true; $("mic").disabled = true; $("share").disabled = true;
+  renderPeople(); renderStage();
+  status("left");
+}
+
+function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+function sendState() {
+  send({ type: "state", mic: micOn && !!micStream, sharing: !!screenStream, screen_stream: screenStream ? screenStream.id : null });
+}
+
+// ---- signaling ---------------------------------------------------------------------
+function onServer(msg) {
+  if (msg.type === "welcome") {
+    myId = msg.id;
+    status("in the call");
+    $("leave").disabled = false; $("mic").disabled = false; $("share").disabled = false;
+    sendState();
+    for (const p of msg.peers) { const rec = getPeer(p.id, p); startPeer(rec); }  // newcomer calls everyone already here
+    renderPeople();
+  } else if (msg.type === "peer-joined") {
+    getPeer(msg.peer.id, msg.peer);   // they call us; we answer when their offer arrives
+    renderPeople();
+  } else if (msg.type === "peer-left") {
+    dropPeer(msg.id); renderPeople(); renderStage();
+  } else if (msg.type === "state") {
+    const rec = getPeer(msg.peer.id, msg.peer);
+    Object.assign(rec.info, msg.peer);
+    if (!rec.info.sharing && watchingId === rec.id) watchingId = null;
+    renderPeople(); renderStage();
+  } else if (msg.type === "signal") {
+    const rec = getPeer(msg.from);
+    if (!rec.pc) startPeer(rec);
+    onSignal(rec, msg.data);
+  } else if (msg.type === "error") {
+    notice(msg.error, true);
+  }
+}
+
+function getPeer(id, info) {
+  let rec = peers.get(id);
+  if (!rec) {
+    rec = { id, info: info || { id, name: "?" }, pc: null, polite: false, makingOffer: false, ignoreOffer: false,
+            streams: new Map(), audioEls: new Map(), analysers: new Map(), screenSenders: [], volume: 1, speaking: false };
+    rec.polite = myId < id;   // perfect negotiation: one polite side per pair
+    peers.set(id, rec);
+  } else if (info) Object.assign(rec.info, info);
+  return rec;
+}
+
+function startPeer(rec) {
+  const pc = rec.pc = new RTCPeerConnection(RTC_CONFIG);
+  pc.onicecandidate = (e) => send({ type: "signal", to: rec.id, data: { candidate: e.candidate } });
+  pc.onnegotiationneeded = async () => {
+    try {
+      rec.makingOffer = true;
+      await pc.setLocalDescription();
+      send({ type: "signal", to: rec.id, data: { description: pc.localDescription } });
+    } catch (e) { console.warn(e); } finally { rec.makingOffer = false; }
+  };
+  pc.ontrack = (e) => onTrack(rec, e);
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "failed") { notice(`Can't reach ${rec.info.name} directly. Is the VPN (WireGuard) on for both of you?`, true); pc.restartIce(); }
+    renderPeople();
+  };
+  if (micStream) micStream.getAudioTracks().forEach(t => pc.addTrack(t, micStream));
+  else pc.addTransceiver("audio", { direction: "recvonly" });
+  if (screenStream) addScreenTo(rec);
+}
+
+async function onSignal(rec, { description, candidate }) {
+  const pc = rec.pc;
+  try {
+    if (description) {
+      const collision = description.type === "offer" && (rec.makingOffer || pc.signalingState !== "stable");
+      rec.ignoreOffer = !rec.polite && collision;
+      if (rec.ignoreOffer) return;
+      await pc.setRemoteDescription(description);
+      if (description.type === "offer") {
+        await pc.setLocalDescription();
+        send({ type: "signal", to: rec.id, data: { description: pc.localDescription } });
+      }
+    } else if (candidate !== undefined) {
+      try { await pc.addIceCandidate(candidate); } catch (e) { if (!rec.ignoreOffer) console.warn(e); }
+    }
+  } catch (e) { console.warn(e); }
+}
+
+function onTrack(rec, e) {
+  const stream = e.streams[0] || new MediaStream([e.track]);
+  rec.streams.set(stream.id, stream);
+  if (e.track.kind === "audio") {
+    // Every audio track plays in its own element (mic and screen sound); the video element stays muted.
+    let el = rec.audioEls.get(e.track.id);
+    if (!el) {
+      el = document.createElement("audio");
+      el.autoplay = true; el.volume = rec.volume;
+      $("audios").appendChild(el);
+      rec.audioEls.set(e.track.id, el);
+    }
+    el.srcObject = new MediaStream([e.track]);
+    el.play().catch(() => {});
+    if (audioCtx) {
+      const src = audioCtx.createMediaStreamSource(new MediaStream([e.track]));
+      const an = audioCtx.createAnalyser(); an.fftSize = 512; src.connect(an);
+      rec.analysers.set(e.track.id, { an, streamId: stream.id, track: e.track });
+    }
+    e.track.addEventListener("ended", () => { el.remove(); rec.audioEls.delete(e.track.id); rec.analysers.delete(e.track.id); });
+  }
+  stream.onremovetrack = () => renderStage();
+  e.track.onunmute = () => renderStage();
+  renderStage();
+}
+
+function dropPeer(id) {
+  const rec = peers.get(id);
+  if (!rec) return;
+  if (rec.pc) rec.pc.close();
+  rec.audioEls.forEach(el => el.remove());
+  peers.delete(id);
+  if (watchingId === id) watchingId = null;
+}
+
+// ---- mic ---------------------------------------------------------------------------
+function toggleMic() {
+  micOn = !micOn;
+  if (micStream) micStream.getAudioTracks().forEach(t => t.enabled = micOn);
+  $("mic").textContent = micOn ? "Mic on" : "Mic off";
+  $("mic").classList.toggle("warn", !micOn);
+  sendState(); renderPeople();
+}
+
+// ---- screen share --------------------------------------------------------------------
+async function share() {
+  if (screenStream) { stopShare(); return; }
+  const q = QUALITY[$("quality").value];
+  try {
+    screenStream = await navigator.mediaDevices.getDisplayMedia({
+      video: { width: { ideal: q.w, max: q.w }, height: { ideal: q.h, max: q.h }, frameRate: { ideal: q.fps, max: q.fps } },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true, suppressLocalAudioPlayback: false },
+      systemAudio: "include", surfaceSwitching: "include",
+      restrictOwnAudio: true,   // don't send the call's own voices back out with the shared sound (echo)
+    });
+  } catch (e) { screenStream = null; if (e.name !== "NotAllowedError") notice("Screen share failed: " + e.message, true); return; }
+  screenStream.quality = q;
+  const v = screenStream.getVideoTracks()[0];
+  if (v) { v.contentHint = "motion"; v.addEventListener("ended", () => stopShare()); }
+  if (!screenStream.getAudioTracks().length) notice("Sharing without sound. To include game sound, tick 'Share audio' in the share dialog (Chrome/Edge: tab or entire screen).");
+  for (const rec of peers.values()) if (rec.pc) addScreenTo(rec);
+  $("share").textContent = "Stop sharing"; $("share").classList.add("on"); $("quality").disabled = true;
+  watchingId = "me";
+  sendState(); renderPeople(); renderStage();
+}
+
+function addScreenTo(rec) {
+  const q = screenStream.quality;
+  for (const t of screenStream.getTracks()) {
+    const enc = t.kind === "video" ? [{ maxBitrate: q.bitrate, maxFramerate: q.fps }] : [{ maxBitrate: 128_000 }];
+    const tr = rec.pc.addTransceiver(t, { direction: "sendonly", streams: [screenStream], sendEncodings: enc });
+    if (t.kind === "video") {
+      try {
+        const p = tr.sender.getParameters();
+        p.degradationPreference = "maintain-framerate";
+        if (p.encodings && p.encodings[0]) { p.encodings[0].maxBitrate = q.bitrate; p.encodings[0].maxFramerate = q.fps; }
+        tr.sender.setParameters(p).catch(() => {});
+      } catch (e) {}
+    }
+    rec.screenSenders.push(tr);
+  }
+}
+
+function stopShare(quiet) {
+  if (!screenStream) return;
+  screenStream.getTracks().forEach(t => t.stop());
+  for (const rec of peers.values()) {
+    for (const tr of rec.screenSenders) { try { rec.pc.removeTrack(tr.sender); } catch (e) {} }
+    rec.screenSenders = [];
+  }
+  screenStream = null;
+  $("share").textContent = "Share screen"; $("share").classList.remove("on"); $("quality").disabled = false;
+  if (watchingId === "me") watchingId = null;
+  if (!quiet) sendState();
+  renderPeople(); renderStage();
+}
+
+// ---- rendering -------------------------------------------------------------------------
+function screenOf(rec) {
+  if (!rec.info.sharing) return null;
+  const s = rec.info.screen_stream && rec.streams.get(rec.info.screen_stream);
+  const found = s || [...rec.streams.values()].find(st => st.getVideoTracks().length);
+  return found && found.getVideoTracks().some(t => t.readyState === "live") ? found : null;
+}
+
+function renderStage() {
+  if (!watchingId) {   // auto-pick someone who's sharing
+    for (const rec of peers.values()) if (screenOf(rec)) { watchingId = rec.id; break; }
+  }
+  let stream = null, who = "nobody";
+  if (watchingId === "me" && screenStream) { stream = screenStream; who = "you (preview)"; }
+  else if (watchingId && peers.get(watchingId)) {
+    const rec = peers.get(watchingId);
+    stream = screenOf(rec);
+    who = stream ? rec.info.name : rec.info.name + " (waiting for video)";
+  }
+  const v = $("screen");
+  if (stream) {
+    if (v.srcObject !== stream) { v.srcObject = stream; v.play().catch(() => {}); }
+    v.style.display = "block"; $("empty").style.display = "none";
+  } else {
+    v.srcObject = null; v.style.display = "none"; $("empty").style.display = "block";
+  }
+  $("watching").textContent = who;
+  $("fullscreen").disabled = !stream;
+}
+
+function renderPeople() {
+  const ul = $("people");
+  ul.innerHTML = "";
+  if (!myId) { ul.innerHTML = '<li><span class="dot"></span><span class="name" style="color:var(--muted)">not joined</span><span></span></li>'; return; }
+  const rows = [{ id: "me", name: myName + " (you)", mic: micOn && !!micStream, sharing: !!screenStream, speaking: meSpeaking, self: true }];
+  for (const rec of peers.values()) {
+    const st = rec.pc ? rec.pc.connectionState : "new";
+    rows.push({ id: rec.id, name: rec.info.name, mic: rec.info.mic, sharing: rec.info.sharing, speaking: rec.speaking, rec, st });
+  }
+  for (const r of rows) {
+    const li = document.createElement("li");
+    li.dataset.id = r.id;
+    if (r.speaking) li.classList.add("speaking");
+    const dot = document.createElement("span"); dot.className = "dot";
+    const nm = document.createElement("span"); nm.className = "name"; nm.textContent = r.name;
+    const tags = document.createElement("span"); tags.className = "tags";
+    const bits = [];
+    if (!r.mic) bits.push('<span class="muted">MUTED</span>');
+    if (r.st && r.st !== "connected") bits.push(r.st.toUpperCase());
+    tags.innerHTML = bits.join(" ");
+    if (r.sharing) {
+      const b = document.createElement("button");
+      b.textContent = r.self ? "Preview" : "Watch";
+      if (watchingId === r.id) b.classList.add("on");
+      b.onclick = () => { watchingId = r.id; renderPeople(); renderStage(); };
+      tags.append(" ", b);
+    }
+    li.append(dot, nm, tags);
+    if (r.rec) {
+      const vol = document.createElement("input");
+      vol.type = "range"; vol.min = 0; vol.max = 1; vol.step = 0.05; vol.value = r.rec.volume; vol.title = "Volume";
+      vol.oninput = () => { r.rec.volume = +vol.value; r.rec.audioEls.forEach(el => el.volume = r.rec.volume); };
+      li.append(vol);
+    }
+    ul.append(li);
+  }
+}
+
+// ---- speaking indicator (all local; nothing is recorded or sent) -------------------------
+let meSpeaking = false, meAnalyser = null;
+const buf = new Uint8Array(512);
+function level(an) {
+  an.getByteTimeDomainData(buf);
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) { const x = (buf[i] - 128) / 128; sum += x * x; }
+  return Math.sqrt(sum / buf.length);
+}
+setInterval(() => {
+  let changed = false;
+  if (micStream && audioCtx && !meAnalyser) {
+    const src = audioCtx.createMediaStreamSource(micStream);
+    meAnalyser = audioCtx.createAnalyser(); meAnalyser.fftSize = 512; src.connect(meAnalyser);
+  }
+  if (!micStream) meAnalyser = null;
+  const me = !!(meAnalyser && micOn && level(meAnalyser) > 0.02);
+  if (me !== meSpeaking) { meSpeaking = me; changed = true; }
+  for (const rec of peers.values()) {
+    let s = false;
+    for (const a of rec.analysers.values()) {
+      if (a.track.readyState !== "live" || a.streamId === rec.info.screen_stream) continue;   // game sound isn't talking
+      if (level(a.an) > 0.02) s = true;
+    }
+    if (s !== rec.speaking) { rec.speaking = s; changed = true; }
+  }
+  if (changed) {
+    for (const li of $("people").children) {
+      const id = li.dataset.id;
+      const sp = id === "me" ? meSpeaking : !!(peers.get(id) && peers.get(id).speaking);
+      li.classList.toggle("speaking", sp);
+    }
+  }
+}, 120);
+
+// ---- wiring --------------------------------------------------------------------------------
+$("gate").value = gateLevel;
+$("gate").oninput = () => { gateLevel = +$("gate").value; localStorage.setItem("disnuts-gate", gateLevel); };
+$("join").onclick = join;
+$("leave").onclick = () => leave();
+$("mic").onclick = toggleMic;
+$("share").onclick = share;
+$("fullscreen").onclick = () => { const v = $("screen"); (v.requestFullscreen ? v.requestFullscreen() : v.webkitRequestFullscreen()); };
+$("screen").ondblclick = () => $("fullscreen").click();
+window.addEventListener("beforeunload", () => { if (ws) { const s = ws; ws = null; s.close(); } });
+setInterval(() => send({ type: "ping" }), 25000);
+renderPeople();
+login();
+// test hook (used by the automated browser test only; read-only)
+window.__hangout = { peers, get myId() { return myId; }, get sharing() { return !!screenStream; } };
+</script>
+</body>
+</html>

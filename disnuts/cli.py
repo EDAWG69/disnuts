@@ -1,0 +1,663 @@
+"""`disnuts` command line, plus a simple menu when started with no arguments."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+from datetime import datetime
+
+from . import __version__, client
+from .config import DEFAULT_PORT, home, load_client_config, load_server_config, set_home
+
+
+# ---- host-side admin (talks to the local database directly) ----------------------
+def _db():
+    from .db import DB
+    cfg = load_server_config()
+    return cfg, DB(cfg.db_path)
+
+
+def cmd_invite(args):
+    from .config import base_url
+    cfg, db = _db()
+    minutes = args.minutes if args.minutes else cfg.invite_minutes
+    code, expires = db.create_invite(minutes)
+    db.close()
+    base = base_url(cfg)
+    print(f"Invite code: {code}")
+    print(f"(single use, expires at {datetime.fromtimestamp(expires):%H:%M})")
+    print()
+    print(f"Your friend opens {base}/ , picks 'Sign up', and enters the code, a name and a password.")
+    print(f"(Command-line join instead: disnuts join {base} {code} --name <their-name>)")
+
+
+def cmd_reset_password(args):
+    _, db = _db()
+    pw = db.reset_password(args.name)
+    db.close()
+    if not pw:
+        raise SystemExit(f"No user named {args.name!r}. See `disnuts users`.")
+    print(f"Temporary password for {args.name}: {pw}")
+    print("They log in with it and must pick a new one right away. Their other logins were ended.")
+
+
+def cmd_ca(args):
+    from .tls import ca_fingerprint, ensure_ca
+    cfg = load_server_config()
+    ensure_ca(cfg.tls_dir)
+    src = cfg.tls_dir / "ca.crt"
+    print(f"Disnuts certificate authority: {src}")
+    print(f"SHA-256 fingerprint: {ca_fingerprint(cfg.tls_dir)}")
+    if args.out:
+        from pathlib import Path
+        Path(args.out).write_bytes(src.read_bytes())
+        print(f"Copied to {args.out}")
+    elif args.pem:
+        print()
+        print(src.read_text(encoding="ascii"))
+    print()
+    print("Install it once on each device as a trusted root certificate:")
+    print("  Windows: double-click the .crt > Install Certificate > Current User >")
+    print("           'Place all certificates in' > Trusted Root Certification Authorities.")
+    print("  Android: Settings > Security > Encryption & credentials > Install a certificate > CA certificate.")
+    print("  iPhone:  open the file, Settings > Profile Downloaded > Install, then")
+    print("           Settings > General > About > Certificate Trust Settings > turn it on.")
+    print("  Debian:  copy to /usr/local/share/ca-certificates/disnuts.crt && sudo update-ca-certificates")
+
+
+def cmd_users(args):
+    _, db = _db()
+    users = db.list_users()
+    db.close()
+    if not users:
+        print("No users yet. Make an invite with `disnuts invite`.")
+        return
+    print(f"{'name':<24} {'joined':<17} {'password':<9} role")
+    for u in users:
+        print(f"{u['name']:<24} {client.fmt_time(u['created_at'], True):<17} "
+              f"{'set' if u['has_password'] else 'NOT SET':<9} {'host' if u['is_admin'] else ''}")
+
+
+def cmd_kick(args):
+    _, db = _db()
+    ok = db.kick(args.name)
+    db.close()
+    if not ok:
+        raise SystemExit(f"No user named {args.name!r}.")
+    print(f"Removed {args.name}. Their login no longer works (live sessions drop within ~5 seconds).")
+
+
+def cmd_serve(args):
+    from .server import run_server
+    cfg = load_server_config()
+    if args.port:
+        cfg.port = args.port
+    if args.normal_priority:
+        cfg.low_priority = False
+    if args.http:
+        cfg.tls = False
+    run_server(cfg)
+
+
+# ---- client commands --------------------------------------------------------------
+def cmd_join(args):
+    r = asyncio.run(client.join(args.server, args.code, args.name))
+    print(f"Joined {r['server']} as {r['name']}. Try: disnuts chat")
+
+
+def cmd_chat(args):
+    asyncio.run(client.chat(args.channel, args.history))
+
+
+def cmd_say(args):
+    asyncio.run(client.say(args.channel, args.text))
+
+
+def cmd_channels(args):
+    for c in asyncio.run(client.channels()):
+        print(f"#{c['channel']:<20} {c['messages']:>6} messages   last {client.fmt_time(c['last_at'], True)}")
+
+
+def cmd_send(args):
+    clip = asyncio.run(client.send_file(args.file, args.channel))
+    print(f"Sent. Clip id {clip['id']} ({client.fmt_size(clip['size'])}), posted in #{clip['channel']}.")
+    print(f"Others can download it with: disnuts get {clip['id']}")
+
+
+def cmd_clips(args):
+    cl = asyncio.run(client.clips(args.limit))
+    if not cl:
+        print("No clips yet. Share one with: disnuts send <file>")
+        return
+    print(f"{'id':<9} {'size':>9}  {'when':<16} {'from':<12} file")
+    for c in cl:
+        print(f"{c['id']:<9} {client.fmt_size(c['size']):>9}  {client.fmt_time(c['created_at'], True):<16} "
+              f"{c['uploader']:<12} {c['filename']}")
+
+
+def cmd_get(args):
+    dest = asyncio.run(client.get_clip(args.id, args.out))
+    print(f"Saved {dest} (checksum OK)")
+
+
+def cmd_whoami(args):
+    c = load_client_config()
+    print(f"Disnuts {__version__}")
+    print(f"settings folder: {home()}")
+    if c.get("token"):
+        print(f"joined {c['server']} as {c['name']}")
+    else:
+        print("not joined to any server yet")
+
+
+def cmd_set_server(args):
+    from .config import normalize_server_url, save_client_config
+    c = load_client_config()
+    if not c.get("token"):
+        raise SystemExit("Not joined to a server yet: use `disnuts join` instead.")
+    raw = args.server.strip()
+    c["server"] = normalize_server_url(raw)
+    if "://" not in raw or raw.startswith("https://"):
+        https = "https://" + c["server"].split("://", 1)[1]
+        ca = asyncio.run(client.fetch_ca(https))
+        if ca:
+            c["server"], c["ca"] = https, ca
+            print(f"Server certificate authority fingerprint: {client.ca_fingerprint_of(ca)}")
+    save_client_config(c)
+    print(f"Now using {c['server']} (same login as {c['name']}).")
+
+
+def hangout_url(server: str, code: str, https_url: str | None, local_ips: set[str]) -> tuple[str, str | None]:
+    """Pick the page address for `disnuts hangout`. Returns (url, warning or None).
+
+    Browsers only allow the mic and screen share on HTTPS or localhost, so:
+      1. the server's HTTPS address (built-in certificate, or `public_url`) when it has one,
+      2. http://localhost:<port> when the server runs on this PC,
+      3. otherwise the plain http address, with a note about the Chrome flag.
+    """
+    from urllib.parse import urlsplit
+    parts = urlsplit(server)
+    port = parts.port or DEFAULT_PORT
+    if https_url:
+        return f"{https_url.rstrip('/')}/hangout#t={code}", None
+    if (parts.hostname or "") in local_ips:
+        return f"http://localhost:{port}/hangout#t={code}", None
+    if server.startswith("https://"):
+        return f"{server.rstrip('/')}/hangout#t={code}", None
+    return f"{server.rstrip('/')}/hangout#t={code}", (
+        "The server has no HTTPS yet, so the browser will block the mic and screen share on this address.\n"
+        "Fix (Chrome/Edge): open chrome://flags/#unsafely-treat-insecure-origin-as-secure, add\n"
+        f"  {parts.scheme}://{parts.netloc}\n"
+        "set it to Enabled, relaunch the browser, then run `disnuts hangout` again.")
+
+
+def cmd_hangout_for(name: str, remember: bool = False):
+    """Host only: a one-time hangout link for a friend (works with any disnuts.exe version)."""
+    from .config import base_url
+    from .hangout import HOST_CODE_SECONDS
+    cfg, db = _db()
+    user = db.user_by_name(name)
+    if not user:
+        db.close()
+        raise SystemExit(f"No user named {name!r}. See `disnuts users`.")
+    if remember:
+        # A permanent login link: gives the user a fresh token (their old login stops working).
+        import secrets
+        from .db import sha
+        token = secrets.token_urlsafe(32)
+        db.conn.execute("UPDATE users SET token_hash=? WHERE id=?", (sha(token), user["id"]))
+        db.close()
+    else:
+        code = db.create_hangout_code(user["id"], HOST_CODE_SECONDS)
+        db.close()
+    base = base_url(cfg)
+    https = base.startswith("https://")
+    if remember:
+        print(f"Permanent login link for {user['name']} (keeps them logged in; `disnuts kick {user['name']}` revokes it):")
+        print(f"  {base}/#k={token}")
+    else:
+        print(f"Login link for {user['name']} (works once, for {HOST_CODE_SECONDS // 60} minutes):")
+        print(f"  {base}/#t={code}")
+    if not https:
+        print()
+        print("HTTPS is off, so they must first allow this address in Chrome/Edge:")
+        print("  chrome://flags/#unsafely-treat-insecure-origin-as-secure  ->  add " + base + "  ->  Enabled  ->  Relaunch")
+
+
+def cmd_hangout(args, page: str = "hangout"):
+    if getattr(args, "for_user", None):
+        cmd_hangout_for(args.for_user, getattr(args, "remember", False))
+        return
+    from .tls import local_names
+    c = client.require_login()
+    r = asyncio.run(client.api("POST", "/api/hangout/code", c))
+    url, warning = hangout_url(c["server"], r["code"], r.get("https_url"), local_names())
+    if page == "app":   # the full app: same one-time code, logs this window in with a cookie
+        url = url.replace("/hangout#t=", "/#t=", 1)
+    if warning:
+        print(warning)
+        print()
+    print(f"Opening {'Disnuts' if page == 'app' else 'the hangout'} (the link works once, for 2 minutes):")
+    print(f"  {url}")
+    if not getattr(args, "no_browser", False):
+        open_app_window(url)
+
+
+def open_app_window(url: str):
+    """Open url in its own app window (no tabs/address bar) via Chrome or Edge; else the default browser."""
+    import os, subprocess, webbrowser
+    pf = [os.environ.get(k, "") for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+    candidates = [os.path.join(p, *rel) for p in pf if p for rel in (
+        ("Google", "Chrome", "Application", "chrome.exe"),
+        ("Microsoft", "Edge", "Application", "msedge.exe"))]
+    for exe in candidates:
+        if os.path.exists(exe):
+            try:
+                subprocess.Popen([exe, f"--app={url}", "--window-size=1400,900"])
+                return
+            except OSError:
+                pass
+    webbrowser.open(url)
+
+
+def cmd_voice(args):
+    cmd_hangout(args)
+
+
+def cmd_app(args):
+    """Open the Disnuts app in its own window: logged in via this PC's saved login, or the host's local server."""
+    from .config import server_config_path
+    c = load_client_config()
+    if server_config_path().exists():
+        # This PC is the host: open localhost, logged in as this PC's user via a one-time code.
+        from .hangout import CODE_SECONDS
+        cfg, db = _db()
+        user = db.user_by_name(c.get("name", "")) if c.get("name") else None
+        code = db.create_hangout_code(user["id"], CODE_SECONDS) if user else None
+        db.close()
+        url = f"{'https' if cfg.tls else 'http'}://localhost:{cfg.port}/" + (f"#t={code}" if code else "")
+        print(f"Opening {url.split('#')[0]}")
+        if not getattr(args, "no_browser", False):
+            open_app_window(url)
+        return
+    if c.get("token"):
+        cmd_hangout(args, page="app")
+        return
+    raise SystemExit("Not joined to a server yet. Open the address the host gave you in a browser and sign up.")
+
+
+
+# ---- private network (WireGuard) -----------------------------------------------------------
+def _registry(args):
+    from .wg import Registry, default_conf_path
+    reg = Registry(args.conf or default_conf_path())
+    changed = False
+    for key in ("endpoint", "server_url", "interface"):
+        val = getattr(args, key, None)
+        if val:
+            reg.settings[key] = val
+            changed = True
+    reg.settings.setdefault("interface", reg.conf.stem)
+    if changed and reg.path.parent.exists():
+        reg.save()
+    return reg
+
+
+def _apply_or_elevate(reg) -> bool:
+    """Apply the conf to the running tunnel: directly when admin, else via one UAC prompt."""
+    from .tunnel import is_admin, run_elevated
+    from .wg import apply_conf
+    if is_admin():
+        apply_conf(reg.conf, reg.settings["interface"])
+        print(f"Applied to the running tunnel '{reg.settings['interface']}'.")
+        return True
+    print("Applying it to the running tunnel needs admin: click Yes on the Windows prompt...")
+    try:
+        code = run_elevated(["apply-wg", "--conf", str(reg.conf)], wait=True)
+    except PermissionError:
+        code = 1
+    if code:
+        print(f'NOT applied yet. From an admin terminal run:  disnuts apply-wg --conf "{reg.conf}"')
+        return False
+    print(f"Applied to the running tunnel '{reg.settings['interface']}'.")
+    return True
+
+
+def cmd_add_device(args):
+    reg = _registry(args)
+    existed = args.name.lower() in reg.devices
+    dev = reg.add(args.name)
+    print(f"{'Already had' if existed else 'Added'} device {dev['name']}: {dev['ip']}  (public key {dev['public_key']})")
+    if not existed and not args.no_apply:
+        _apply_or_elevate(reg)
+
+
+def cmd_remove_device(args):
+    reg = _registry(args)
+    dev = reg.remove(args.name)
+    if not dev:
+        raise SystemExit(f"No device named {args.name!r}. See `disnuts devices`.")
+    print(f"Removed device {dev['name']} ({dev['ip']}). Its old disnuts-{dev['name']}.exe can no longer connect.")
+    if not args.no_apply:
+        _apply_or_elevate(reg)
+
+
+def cmd_devices(args):
+    reg = _registry(args)
+    info = reg.info()
+    print(f"conf: {reg.conf}   server {info['address']} on {info['network']}")
+    for k in ("endpoint", "server_url", "interface"):
+        print(f"  {k}: {reg.settings.get(k) or '(not set)'}")
+    for d in reg.devices.values():
+        print(f"  {d['name']:<20} {d['ip']}")
+
+
+def cmd_apply_wg(args):
+    from .tunnel import is_admin
+    from .wg import apply_conf
+    reg = _registry(args)
+    if not is_admin():
+        raise SystemExit("This needs admin: open Terminal (Admin) and run it again.")
+    apply_conf(reg.conf, reg.settings["interface"])
+    print(f"Applied {reg.conf} to the running tunnel '{reg.settings['interface']}'.")
+
+
+def cmd_package(args):
+    """Host: make disnuts-NAME.exe = this exe + NAME's network profile and login (see package-for.ps1)."""
+    import secrets
+    from pathlib import Path
+    from .db import sha
+    from .tls import ensure_ca
+    from .wg import embed_profile, make_profile
+    reg = _registry(args)
+    dev = reg.devices.get(args.name.lower())
+    if not dev:
+        raise SystemExit(f"No device named {args.name!r}: run `disnuts add-device {args.name}` first.")
+    info = reg.info()
+    s = dict(reg.settings)
+    if not s.get("endpoint"):
+        raise SystemExit("Set the public address once: --endpoint YOUR.PUBLIC.IP:" + str(info.get("listen_port") or 51820))
+    cfg, db = _db()
+    if not s.get("server_url"):
+        s["server_url"] = cfg.public_url or f"https://{info['address']}:{cfg.port}"
+    if not s["server_url"].startswith("https://"):
+        raise SystemExit("server_url must be https:// (the app window needs HTTPS for the mic).")
+    ensure_ca(cfg.tls_dir)
+    ca_pem = (cfg.tls_dir / "ca.crt").read_bytes()
+    user = db.user_by_name(args.name)
+    if user:
+        token = secrets.token_urlsafe(32)   # a fresh permanent login (`disnuts kick NAME` revokes it)
+        db.conn.execute("UPDATE users SET token_hash=? WHERE id=?", (sha(token), user["id"]))
+        login = {"token": token}
+        how = f"logs in as {user['name']} (asked to pick a password if none is set)"
+    else:
+        code, _ = db.create_invite(args.invite_days * 24 * 60)
+        login = {"invite": code}
+        how = f"opens the sign-up form with invite {code} filled in (valid {args.invite_days} days)"
+    db.close()
+    profile = make_profile(dev, info, s, ca_pem, login)
+    src = Path(args.exe) if args.exe else Path(sys.executable)
+    out = Path(args.out or f"disnuts-{dev['name']}.exe")
+    embed_profile(src, out, profile)
+    print(f"Built {out.resolve()}")
+    print(f"  network address {dev['ip']}, server {s['server_url']}, endpoint {s['endpoint']}")
+    print(f"  first start {how}")
+    print("  Treat this file like a password: it holds their network key and login.")
+
+
+def cmd_tunnel_up(args):
+    from .connect import tunnel_up
+    tunnel_up(args.parent, args.profile, args.adapter)
+
+
+def cmd_connect(args):
+    from .connect import connect
+    raise SystemExit(connect(args.profile, args.no_browser))
+
+# ---- menu (double-click) ---------------------------------------------------------------
+def _ask(prompt: str) -> str:
+    try:
+        return input(prompt).strip()
+    except EOFError:
+        return ""
+
+
+def menu():
+    while True:
+        c = load_client_config()
+        print()
+        print(f"=== Disnuts {__version__} ===")
+        print(f"  {'Joined ' + c['server'] + ' as ' + c['name'] if c.get('token') else 'Not joined to a server yet'}")
+        print()
+        print("  1) Open chat")
+        print("  2) Join a server with an invite code")
+        print("  3) Send a clip")
+        print("  4) List and download clips")
+        print("  5) Start the server (host only)")
+        print("  6) Make an invite code (host only)")
+        print("  7) Open the Disnuts app (chat, voice, screen share)")
+        print("  0) Quit")
+        choice = _ask("> ")
+        try:
+            if choice in ("0", "q") or (choice == "" and not sys.stdin.isatty()):
+                return
+            elif choice == "1":
+                ch = _ask("Channel [general]: ") or "general"
+                asyncio.run(client.chat(ch.lstrip("#")))
+            elif choice == "2":
+                server = _ask("Server address (from the host, e.g. 100.x.y.z): ")
+                code = _ask("Invite code: ")
+                name = _ask("Your name: ")
+                if server and code and name:
+                    r = asyncio.run(client.join(server, code, name))
+                    print(f"Joined {r['server']} as {r['name']}. Opening the hangout...")
+                    try:
+                        cmd_hangout(argparse.Namespace())
+                    except Exception as e:
+                        print(f"Couldn't open the hangout: {e}")
+            elif choice == "3":
+                path = _ask("Drag the file into this window (or type its path), then press Enter:\n").strip('"').strip("'")
+                ch = _ask("Channel [general]: ") or "general"
+                if path:
+                    clip = asyncio.run(client.send_file(path, ch.lstrip("#")))
+                    print(f"Sent. Clip id {clip['id']}.")
+            elif choice == "4":
+                cmd_clips(argparse.Namespace(limit=20))
+                cid = _ask("Clip id to download (Enter to skip): ")
+                if cid:
+                    dest = asyncio.run(client.get_clip(cid, str(_downloads())))
+                    print(f"Saved {dest} (checksum OK)")
+            elif choice == "5":
+                print("Starting the server. Close this window or press Ctrl+C to stop it.")
+                cmd_serve(argparse.Namespace(port=None, normal_priority=False, http=False))
+            elif choice == "6":
+                cmd_invite(argparse.Namespace(minutes=None))
+            elif choice == "7":
+                cmd_app(argparse.Namespace(no_browser=False))
+        except SystemExit as e:
+            if e.code not in (None, 0):
+                print(f"\n{e.code}")
+        except KeyboardInterrupt:
+            print()
+
+
+def _downloads():
+    from pathlib import Path
+    d = Path.home() / "Downloads"
+    return d if d.is_dir() else Path.cwd()
+
+
+# ---- argparse ------------------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="disnuts", description="Disnuts: private chat, voice and clip sharing for friends on a private VPN.")
+    p.add_argument("--version", action="version", version=f"disnuts {__version__}")
+    p.add_argument("--home", help="settings/data folder (default: %%APPDATA%%\\disnuts or ~/.local/share/disnuts)")
+    sub = p.add_subparsers(dest="cmd", metavar="command")
+
+    s = sub.add_parser("serve", help="run the server (host)")
+    s.add_argument("--port", type=int, help=f"port (default from server.toml, normally {DEFAULT_PORT})")
+    s.add_argument("--normal-priority", action="store_true", help="don't lower CPU priority")
+    s.add_argument("--http", action="store_true", help="plain HTTP, no certificate (local testing only)")
+    s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("invite", help="make a single-use invite code (host)")
+    s.add_argument("--minutes", type=float, help="how long it stays valid (default 30)")
+    s.set_defaults(func=cmd_invite)
+
+    s = sub.add_parser("users", help="list users (host)")
+    s.set_defaults(func=cmd_users)
+
+    s = sub.add_parser("reset-password", help="give a user a temporary password (host)")
+    s.add_argument("name")
+    s.set_defaults(func=cmd_reset_password)
+
+    s = sub.add_parser("ca", help="show/export the server's HTTPS certificate authority (host)")
+    s.add_argument("--out", help="copy ca.crt to this file")
+    s.add_argument("--pem", action="store_true", help="print the certificate text")
+    s.set_defaults(func=cmd_ca)
+
+    s = sub.add_parser("app", help="open the Disnuts app in its own window")
+    s.add_argument("--no-browser", action="store_true", help="just print the link")
+    s.set_defaults(func=cmd_app)
+
+    s = sub.add_parser("kick", help="remove a user (host)")
+    s.add_argument("name")
+    s.set_defaults(func=cmd_kick)
+
+    s = sub.add_parser("join", help="join a server with an invite code")
+    s.add_argument("server", help="host address, e.g. 100.101.102.103 or http://100.101.102.103:7787")
+    s.add_argument("code")
+    s.add_argument("--name", required=True)
+    s.set_defaults(func=cmd_join)
+
+    s = sub.add_parser("chat", help="live chat in the terminal")
+    s.add_argument("channel", nargs="?", default="general")
+    s.add_argument("--history", type=int, default=50, help="past messages to show")
+    s.set_defaults(func=cmd_chat)
+
+    s = sub.add_parser("say", help="post one message")
+    s.add_argument("channel")
+    s.add_argument("text")
+    s.set_defaults(func=cmd_say)
+
+    s = sub.add_parser("channels", help="list channels")
+    s.set_defaults(func=cmd_channels)
+
+    s = sub.add_parser("send", help="upload a clip (any size) and post it in chat")
+    s.add_argument("file")
+    s.add_argument("channel", nargs="?", default="general")
+    s.set_defaults(func=cmd_send)
+
+    s = sub.add_parser("clips", help="list clips")
+    s.add_argument("--limit", type=int, default=50)
+    s.set_defaults(func=cmd_clips)
+
+    s = sub.add_parser("get", help="download a clip by id")
+    s.add_argument("id")
+    s.add_argument("-o", "--out", help="file or folder to save to (default: current folder)")
+    s.set_defaults(func=cmd_get)
+
+    s = sub.add_parser("whoami", help="show your login and settings folder")
+    s.set_defaults(func=cmd_whoami)
+
+    s = sub.add_parser("set-server", help="point your login at the server's new address after it moves")
+    s.add_argument("server")
+    s.set_defaults(func=cmd_set_server)
+
+    s = sub.add_parser("hangout", help="voice + screen share in your browser (opens a one-time login link)")
+    s.add_argument("--no-browser", action="store_true", help="just print the link")
+    s.add_argument("--for", dest="for_user", metavar="NAME", help="(host) print a one-time link for a friend to open")
+    s.add_argument("--remember", action="store_true", help="(host, with --for) a permanent login link instead of a one-time one")
+    s.set_defaults(func=cmd_hangout)
+
+    s = sub.add_parser("menu", help="the text menu (chat, clips, invites, server)")
+    s.set_defaults(func=lambda a: menu())
+
+    s = sub.add_parser("voice", help="same as hangout")
+    s.add_argument("--no-browser", action="store_true")
+    s.set_defaults(func=cmd_voice)
+
+    def wg_opts(sp):
+        sp.add_argument("--conf", help="host WireGuard .conf (default %%LOCALAPPDATA%%\\Programs\\Disnuts\\wireguard\\disnuts.conf)")
+        sp.add_argument("--endpoint", help="public address:port friends connect to (saved in devices.json)")
+        sp.add_argument("--server-url", dest="server_url", help="Disnuts address inside the network, e.g. https://10.x.y.1:7787 (saved)")
+        sp.add_argument("--interface", help="WireGuard tunnel name (default: the .conf's file name)")
+
+    s = sub.add_parser("add-device", help="(host) add a person/device to the private network")
+    s.add_argument("name")
+    s.add_argument("--no-apply", action="store_true", help="only edit the .conf; apply later with apply-wg")
+    wg_opts(s)
+    s.set_defaults(func=cmd_add_device)
+
+    s = sub.add_parser("remove-device", help="(host) remove a device from the private network")
+    s.add_argument("name")
+    s.add_argument("--no-apply", action="store_true")
+    wg_opts(s)
+    s.set_defaults(func=cmd_remove_device)
+
+    s = sub.add_parser("devices", help="(host) list private-network devices")
+    wg_opts(s)
+    s.set_defaults(func=cmd_devices)
+
+    s = sub.add_parser("apply-wg", help="(host, admin) apply the .conf to the running tunnel")
+    wg_opts(s)
+    s.set_defaults(func=cmd_apply_wg)
+
+    s = sub.add_parser("package", help="(host) build disnuts-NAME.exe with NAME's network profile and login")
+    s.add_argument("name")
+    s.add_argument("--exe", help="the disnuts.exe to copy (default: this one)")
+    s.add_argument("--out", help="output file (default disnuts-NAME.exe)")
+    s.add_argument("--invite-days", type=float, default=14, help="if NAME has no account: invite validity")
+    wg_opts(s)
+    s.set_defaults(func=cmd_package)
+
+    s = sub.add_parser("connect", help="connect to the private network and open the app (friend's exe)")
+    s.add_argument("--profile", help="profile .json (default: the one inside this exe)")
+    s.add_argument("--no-browser", action="store_true")
+    s.set_defaults(func=cmd_connect)
+
+    s = sub.add_parser("tunnel-up")
+    s.add_argument("--parent", type=int, required=True)
+    s.add_argument("--profile")
+    s.add_argument("--adapter", default="Disnuts")
+    s.set_defaults(func=cmd_tunnel_up)
+    return p
+
+
+def main(argv: list[str] | None = None):
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+    argv = sys.argv[1:] if argv is None else argv
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.home:
+        set_home(args.home)
+    if not args.cmd:
+        from .connect import load_profile
+        if os.name == "nt" and load_profile():
+            # A friend's disnuts-NAME.exe: private network up, app window open.
+            from .connect import connect
+            raise SystemExit(connect())
+        # Double-click / desktop shortcut: open the app in its own window.
+        try:
+            from .config import server_config_path
+            if load_client_config().get("token") or server_config_path().exists():
+                cmd_app(args)
+                return
+        except SystemExit:
+            raise
+        except Exception as e:
+            print(f"Couldn't open the hangout ({e}); showing the menu instead.\n")
+        try:
+            menu()
+        except KeyboardInterrupt:
+            pass
+        return
+    try:
+        args.func(args)
+    except KeyboardInterrupt:
+        print()

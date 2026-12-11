@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+build-log.txt
+data/
+*.part
+release/
+vendor/
+local/
+build-*.txt
