@@ -10,6 +10,8 @@ from datetime import datetime
 from . import __version__, client
 from .config import DEFAULT_PORT, home, load_client_config, load_server_config, set_home
 
+RELEASES_URL = "https://github.com/EDAWG69/disnuts/releases/latest"
+
 
 # ---- host-side admin (talks to the local database directly) ----------------------
 def _db():
@@ -19,6 +21,9 @@ def _db():
 
 
 def cmd_invite(args):
+    if getattr(args, "name", None):
+        cmd_invite_device(args)
+        return
     from .config import base_url
     cfg, db = _db()
     minutes = args.minutes if args.minutes else cfg.invite_minutes
@@ -338,7 +343,8 @@ def cmd_remove_device(args):
     dev = reg.remove(args.name)
     if not dev:
         raise SystemExit(f"No device named {args.name!r}. See `disnuts devices`.")
-    print(f"Removed device {dev['name']} ({dev['ip']}). Its old disnuts-{dev['name']}.exe can no longer connect.")
+    print(f"Removed device {dev['name']} ({dev['ip']}). Their invite code and any disnuts-{dev['name']}.exe "
+          "can no longer connect.")
     if not args.no_apply:
         _apply_or_elevate(reg)
 
@@ -363,13 +369,14 @@ def cmd_apply_wg(args):
     print(f"Applied {reg.conf} to the running tunnel '{reg.settings['interface']}'.")
 
 
-def cmd_package(args):
-    """Host: make disnuts-NAME.exe = this exe + NAME's network profile and login (see package-for.ps1)."""
+def _friend_profile(args) -> tuple[dict, dict, list[str], float | None]:
+    """Host: NAME's profile (network key + address, host key + endpoint, server URL, CA pin, login).
+    Returns (device, profile, summary lines, login expiry or None)."""
     import secrets
-    from pathlib import Path
+    import time
     from .db import sha
     from .tls import ensure_ca
-    from .wg import embed_profile, make_profile
+    from .wg import make_profile
     reg = _registry(args)
     dev = reg.devices.get(args.name.lower())
     if not dev:
@@ -382,28 +389,83 @@ def cmd_package(args):
     if not s.get("server_url"):
         s["server_url"] = cfg.public_url or f"https://{info['address']}:{cfg.port}"
     if not s["server_url"].startswith("https://"):
+        db.close()
         raise SystemExit("server_url must be https:// (the app window needs HTTPS for the mic).")
     ensure_ca(cfg.tls_dir)
     ca_pem = (cfg.tls_dir / "ca.crt").read_bytes()
     user = db.user_by_name(args.name)
+    expires = None
     if user:
         token = secrets.token_urlsafe(32)   # a fresh permanent login (`disnuts kick NAME` revokes it)
         db.conn.execute("UPDATE users SET token_hash=? WHERE id=?", (sha(token), user["id"]))
         login = {"token": token}
-        how = f"logs in as {user['name']} (asked to pick a password if none is set)"
+        how = f"logs in as {user['name']} (asked to pick a password if none is set; their older login stops working)"
     else:
-        code, _ = db.create_invite(args.invite_days * 24 * 60)
+        code, expires = db.create_invite(args.invite_days * 24 * 60)
         login = {"invite": code}
-        how = f"opens the sign-up form with invite {code} filled in (valid {args.invite_days} days)"
+        how = f"opens the sign-up form with an invite filled in (valid {args.invite_days:g} days)"
     db.close()
     profile = make_profile(dev, info, s, ca_pem, login)
+    lines = [f"network address {dev['ip']}, server {s['server_url']}, endpoint {s['endpoint']}",
+             f"first start {how}"]
+    return dev, profile, lines, expires
+
+
+def cmd_package(args):
+    """Host: make disnuts-NAME.exe = this exe + NAME's network profile and login (see package-for.ps1)."""
+    from pathlib import Path
+    from .wg import embed_profile
+    dev, profile, lines, _ = _friend_profile(args)
     src = Path(args.exe) if args.exe else Path(sys.executable)
     out = Path(args.out or f"disnuts-{dev['name']}.exe")
     embed_profile(src, out, profile)
     print(f"Built {out.resolve()}")
-    print(f"  network address {dev['ip']}, server {s['server_url']}, endpoint {s['endpoint']}")
-    print(f"  first start {how}")
+    for line in lines:
+        print(f"  {line}")
     print("  Treat this file like a password: it holds their network key and login.")
+
+
+def cmd_invite_device(args):
+    """Host: `disnuts invite NAME`: add NAME to the network if new, then print their text invite code."""
+    from .invitecode import copy_to_clipboard, encode
+    reg = _registry(args)
+    if args.name.lower() not in reg.devices:
+        dev = reg.add(args.name)
+        print(f"Added device {dev['name']}: {dev['ip']}")
+        if not args.no_apply:
+            _apply_or_elevate(reg)
+    dev, profile, lines, expires = _friend_profile(args)
+    code = encode(profile, expires)
+    print()
+    print(f"Invite code for {dev['name']}. Send it privately, e.g. by text: it holds their network key")
+    print("and login, so treat it like a password (don't post it in a group chat or anywhere public).")
+    print()
+    print(code)
+    print()
+    if not args.no_clipboard and copy_to_clipboard(code):
+        print("(Copied to the clipboard.)")
+    print(f"They download disnuts.exe from {RELEASES_URL}, run it and paste the code.")
+    for line in lines:
+        print(f"  {line}")
+    print(f"Cut them off any time: disnuts remove-device {dev['name']}")
+
+
+def cmd_use_code(args):
+    """Friend: save a pasted invite code (replacing any saved one) and connect."""
+    from .invitecode import InviteError, decode, first_run, save_profile
+    if args.code:
+        try:
+            profile = decode(" ".join(args.code))
+        except InviteError as e:
+            raise SystemExit(str(e))
+        where = save_profile(profile)
+        print(f"Invite code OK: you're {profile['name']}. Saved in {where.parent}.")
+    elif not first_run(ask=_ask_raw):
+        return
+    if args.no_connect or os.name != "nt":
+        return
+    from .connect import connect
+    raise SystemExit(connect())
 
 
 def cmd_tunnel_up(args):
@@ -416,6 +478,10 @@ def cmd_connect(args):
     raise SystemExit(connect(args.profile, args.no_browser))
 
 # ---- menu (double-click) ---------------------------------------------------------------
+def _ask_raw(prompt: str) -> str:
+    return input(prompt)
+
+
 def _ask(prompt: str) -> str:
     try:
         return input(prompt).strip()
@@ -501,8 +567,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--http", action="store_true", help="plain HTTP, no certificate (local testing only)")
     s.set_defaults(func=cmd_serve)
 
-    s = sub.add_parser("invite", help="make a single-use invite code (host)")
-    s.add_argument("--minutes", type=float, help="how long it stays valid (default 30)")
+    s = sub.add_parser("invite", help="(host) invite NAME: text code for the generic disnuts.exe; "
+                                      "no NAME: a sign-up code for the web page")
+    s.add_argument("name", nargs="?", help="friend/device name: adds them to the private network if new "
+                                           "and prints the code to send them privately")
+    s.add_argument("--minutes", type=float, help="(no NAME) how long the sign-up code stays valid (default 30)")
+    s.add_argument("--invite-days", type=float, default=14, help="(NAME without an account) sign-up validity")
+    s.add_argument("--no-apply", action="store_true", help="(new NAME) only edit the .conf; apply later with apply-wg")
+    s.add_argument("--no-clipboard", action="store_true", help="don't copy the code to the clipboard")
     s.set_defaults(func=cmd_invite)
 
     s = sub.add_parser("users", help="list users (host)")
@@ -584,6 +656,13 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--server-url", dest="server_url", help="Disnuts address inside the network, e.g. https://10.x.y.1:7787 (saved)")
         sp.add_argument("--interface", help="WireGuard tunnel name (default: the .conf's file name)")
 
+    wg_opts(sub.choices["invite"])
+
+    s = sub.add_parser("use-code", help="(friend) paste an invite code from the host, save it and connect")
+    s.add_argument("code", nargs="*", help="the DN1-... code (omit to be asked for it)")
+    s.add_argument("--no-connect", action="store_true", help="only check and save the code")
+    s.set_defaults(func=cmd_use_code)
+
     s = sub.add_parser("add-device", help="(host) add a person/device to the private network")
     s.add_argument("name")
     s.add_argument("--no-apply", action="store_true", help="only edit the .conf; apply later with apply-wg")
@@ -625,6 +704,15 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def needs_invite_code() -> bool:
+    """Generic exe, nothing set up: not a host, not joined, no profile anywhere."""
+    from .config import server_config_path
+    try:
+        return not (server_config_path().exists() or load_client_config().get("token"))
+    except Exception:
+        return True
+
+
 def main(argv: list[str] | None = None):
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -639,9 +727,24 @@ def main(argv: list[str] | None = None):
     if not args.cmd:
         from .connect import load_profile
         if os.name == "nt" and load_profile():
-            # A friend's disnuts-NAME.exe: private network up, app window open.
+            # A friend's disnuts-NAME.exe, or a saved invite code: private network up, app window open.
             from .connect import connect
             raise SystemExit(connect())
+        if os.name == "nt" and needs_invite_code():
+            # The generic disnuts.exe, first start: ask for the invite code the host texted.
+            from .invitecode import first_run
+            try:
+                ok = first_run(ask=_ask_raw)
+            except KeyboardInterrupt:
+                return
+            if ok:
+                from .connect import connect
+                raise SystemExit(connect())
+            try:
+                menu()
+            except KeyboardInterrupt:
+                pass
+            return
         # Double-click / desktop shortcut: open the app in its own window.
         try:
             from .config import server_config_path

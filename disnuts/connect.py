@@ -1,6 +1,8 @@
 """The friend's double-click: tunnel up, app window open, tunnel down when the window closes.
 
-  disnuts-NAME.exe            (profile baked in by package-for.ps1)
+  disnuts-NAME.exe            (profile baked in by package-for.ps1), or
+  disnuts.exe                 (generic; first start asks for the text invite code from
+                               `disnuts invite NAME` and saves it, see invitecode.py)
     1. asks for admin once (UAC) and starts a hidden helper: `disnuts tunnel-up --parent PID`
        which creates the "Disnuts" WireGuard adapter (bundled wireguard-nt, no WireGuard install)
     2. waits until the server answers through the tunnel
@@ -34,6 +36,9 @@ from . import wg as wgmod
 
 
 def local_dir() -> Path:
+    env = os.environ.get("DISNUTS_LOCAL_DIR")   # tests / portable use
+    if env:
+        return Path(env)
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "Disnuts"
 
@@ -56,6 +61,8 @@ def exe_path() -> Path:
 
 
 def load_profile(path: str | None = None) -> dict | None:
+    """Profile to use: --profile file, else the one baked into this exe, else a .profile.json next
+    to it, else the one saved from a pasted invite code."""
     if path:
         return json.loads(Path(path).read_text(encoding="utf-8"))
     p = wgmod.read_embedded_profile(exe_path())
@@ -64,7 +71,22 @@ def load_profile(path: str | None = None) -> dict | None:
     side = exe_path().with_suffix(".profile.json")
     if side.exists():
         return json.loads(side.read_text(encoding="utf-8"))
-    return None
+    from .invitecode import load_saved_profile
+    return load_saved_profile()
+
+
+def profile_source(path: str | None = None) -> str | None:
+    """The file the helper should read the profile from (None = the one inside the exe)."""
+    if path:
+        return str(Path(path).resolve())
+    if wgmod.read_embedded_profile(exe_path()):
+        return None
+    side = exe_path().with_suffix(".profile.json")
+    if side.exists():
+        return str(side.resolve())
+    from .invitecode import saved_profile_path
+    saved = saved_profile_path()
+    return str(saved.resolve()) if saved.exists() else None
 
 
 def reachable(url: str, timeout: float = 1.5) -> bool:
@@ -303,7 +325,8 @@ def connect(profile_path: str | None = None, no_browser: bool = False, wait_seco
     from .tunnel import run_elevated
     profile = load_profile(profile_path)
     if not profile:
-        raise SystemExit("This copy of Disnuts has no connection profile. Ask the host for your own disnuts-NAME.exe.")
+        raise SystemExit("This copy of Disnuts has no connection profile yet. Start it with no arguments "
+                         "and paste the invite code the host sent you (or run `disnuts use-code`).")
     url = profile["server_url"]
     say(f"=== Disnuts: {profile.get('name', '')} ===")
     helper = None
@@ -315,8 +338,9 @@ def connect(profile_path: str | None = None, no_browser: bool = False, wait_seco
         if st.exists():
             st.unlink()
         args = ["tunnel-up", "--parent", str(os.getpid()), "--adapter", profile.get("adapter", "Disnuts")]
-        if profile_path:
-            args += ["--profile", str(Path(profile_path).resolve())]
+        src = profile_source(profile_path)
+        if src:   # the admin helper may not see this user's folders the same way: give it the file
+            args += ["--profile", src]
         try:
             helper = run_elevated(args)
         except PermissionError as e:

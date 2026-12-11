@@ -1,4 +1,6 @@
 # Host: make one double-click file for a friend: release\disnuts-NAME.exe
+# (Usually simpler: `disnuts invite NAME` prints a text code the friend pastes into the generic
+#  disnuts.exe from GitHub Releases. Some file-sharing services block per-friend exes; text isn't.)
 #
 #   powershell -ExecutionPolicy Bypass -File .\package-for.ps1 NAME [-Endpoint PUBLIC.IP:51820] [-Conf PATH]
 #

@@ -4,10 +4,13 @@ A private, self-hosted hangout for a few friends: voice chat, text channels, cli
 (any size) and screen sharing. One of you runs the server on a home PC; everyone else opens
 it in Chrome or Edge, or with `disnuts.exe` on Windows.
 
-## v0.4: built-in private network (WireGuard, one file per friend)
+## v0.4: built-in private network (WireGuard, one text invite per friend)
 
-Friends download **one file**, `disnuts-NAME.exe`, double-click it, click **Yes** on the Windows
-prompt, and the Disnuts window opens. No WireGuard install, no Tailscale, no certificate to install.
+Friends download the same `disnuts.exe` from
+[Releases](https://github.com/EDAWG69/disnuts/releases/latest), double-click it, paste the invite
+code the host texted them, click **Yes** on the Windows prompt, and the Disnuts window opens.
+No WireGuard install, no Tailscale, no certificate to install. The code is saved, so later starts
+go straight to the Windows prompt and the window.
 
 How it works:
 - The exe carries the official **WireGuardNT** driver library (`wireguard.dll`, signed by WireGuard LLC).
@@ -23,10 +26,29 @@ How it works:
 Host (Windows, with WireGuard for Windows running a tunnel from a `.conf`):
 
 ```powershell
+disnuts invite alice --endpoint YOUR.PUBLIC.IP:51820    # adds alice if new, prints her invite code
+disnuts devices                                         # who is on the network
+disnuts remove-device alice                             # her code (and any file) stops working
+```
+
+`disnuts invite NAME` adds NAME to the network if they're new (same as `disnuts add-device`: new
+keys, next free address, `[Peer]` appended to the host `.conf` and applied live, one UAC prompt),
+then prints one line, `DN1-...`, and copies it to the clipboard. It carries everything a friend's
+exe used to: their WireGuard key and address, the host's public key and endpoint, the Disnuts
+address inside the network, the pin for the server's HTTPS certificate authority and a login (a
+permanent login if NAME already has an account, else a 14-day sign-up invite; `--invite-days`).
+It is base64url of compressed JSON with a checksum, so a code that got cut short is caught.
+**The code holds the friend's network key and login: send it privately (a text to that one
+person, not a group chat) and treat it like a password.** Disnuts never logs it. On the friend's
+PC it is saved to `%LOCALAPPDATA%\Disnuts\profile.json`, readable only by that Windows user.
+To swap in a new code later: `disnuts use-code`. `disnuts invite` with no name still makes a
+web sign-up code as before.
+
+The old way still works: one exe per friend with the profile built in.
+
+```powershell
 .\build.ps1                                                    # dist\disnuts.exe (Nuitka)
 .\package-for.ps1 alice -Endpoint YOUR.PUBLIC.IP:51820          # -> release\disnuts-alice.exe
-disnuts devices                                                # who is on the network
-disnuts remove-device alice                                    # their file stops working
 ```
 
 `package-for.ps1` runs `disnuts add-device` (new keys, next free address, `[Peer]` appended to the
@@ -34,7 +56,8 @@ host `.conf` and applied live with `wg syncconf`, one UAC prompt) and `disnuts p
 friend's profile to a copy of `dist\disnuts.exe`). Host-specific values (endpoint, addresses, keys) live
 only in the host's `.conf` and the `devices.json` next to it, never in this repo. The default `.conf`
 path is `%LOCALAPPDATA%\Programs\Disnuts\wireguard\disnuts.conf` (or `--conf` / `DISNUTS_WG_CONF`).
-**A friend's exe holds their network key and login: send it privately.**
+**A friend's exe holds their network key and login: send it privately.** (Some file-sharing
+services block these per-friend exes as suspicious; a text invite code never gets blocked.)
 
 The server needs HTTPS on its private-network address: in `server.toml` set
 `tls_hosts = ["10.x.y.1"]` and `public_url = "https://10.x.y.1:7787"`.
@@ -77,6 +100,12 @@ Put the server and your friends on one WireGuard network and add the server's VP
 to `tls_hosts` and `public_url` in `server.toml`. **Never forward the port on your router.**
 
 ## Join as a friend
+
+If the host invited you with a code (the usual way on Windows): download `disnuts.exe` from
+[Releases](https://github.com/EDAWG69/disnuts/releases/latest), double-click it, paste the code
+they texted you, click **Yes** on the Windows prompt and pick a password. Keep the code private.
+
+Without the built-in network (any device, any browser):
 
 1. Join the host's WireGuard network.
 2. Trust the server's certificate once: open `https://<server>:7787/ca.crt` and install it
