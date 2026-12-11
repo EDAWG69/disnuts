@@ -261,6 +261,10 @@ def browser_args(browser: str, url: str, spki: str, profile_dir: Path) -> list[s
     return [browser, f"--app={url}", f"--user-data-dir={profile_dir}",
             f"--ignore-certificate-errors-spki-list={spki}",
             "--test-type",   # hides Chrome's "unsupported command-line flag" bar in this window only
+            # Show real (VPN) addresses to WebRTC even before mic permission is granted: Chrome otherwise
+            # hides them behind mDNS names, which don't resolve across WireGuard, so a listen-only friend
+            # (mic blocked or not yet allowed) could not connect to anyone.
+            "--disable-features=WebRtcHideLocalIpsWithMdns",
             "--no-first-run", "--no-default-browser-check", "--window-size=1400,900"]
 
 
