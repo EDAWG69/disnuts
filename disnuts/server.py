@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from aiohttp import WSMsgType, web
 
-from . import __version__, auth, avatars, channels, hangout, hostadmin, invites, messages
+from . import __version__, auth, avatars, channels, hangout, hostadmin, invites, messages, profiles
 from .config import ServerConfig
 from .db import DB, normalize_channel
 
@@ -419,6 +419,7 @@ def create_app(cfg: ServerConfig, sweep_seconds: float = 5) -> web.Application:
     avatars.setup(app)
     messages.setup(app)
     channels.setup(app)
+    profiles.setup(app)
     app.on_startup.append(_start_bg)
     app.on_cleanup.append(_stop_bg)
     return app

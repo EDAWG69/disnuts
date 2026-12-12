@@ -100,7 +100,11 @@ def test_categories_reorder_and_rename(tmp_path):
 
 def test_server_name_rules(tmp_path):
     db = DB(tmp_path / "x.db")
-    assert db.server_settings()["server_name"] == "Disnuts"
+    assert db.server_settings()["server_name"] == "Private server"   # no host yet; never the app's name
+    db.redeem_invite(db.create_invite()[0], "ethan")   # the first user is the host
+    assert db.server_settings()["server_name"] == "ethan's server"
+    db.set_server_setting("server_name", "Disnuts")   # an old server saved the app's name: still the host's
+    assert db.server_settings()["server_name"] == "ethan's server"
     assert db.server_settings()["members_can_create_channels"] is True
     db.set_server_setting("server_name", "  The   Lunch Room ")
     assert db.server_settings()["server_name"] == "The Lunch Room"

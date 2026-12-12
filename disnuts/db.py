@@ -155,7 +155,7 @@ SERVER_SETTINGS = {                 # host choices; stored in server_settings
     "max_invites": 3,               # per member: open + used invites (the host has no limit)
     "invite_hours": 48,             # how long an invite link works
     "members_can_create_channels": True,   # a friends server: anyone may add channels/categories
-    "server_name": "Disnuts",       # shown at the top of the channel list and in the server list
+    "server_name": "",              # shown at the top of the channel list; "" = "<host>'s server" (Disnuts is the app)
     "server_icon": 0,               # version of data/server-icon.* (0 = none)
 }
 SETTING_RANGES = {"max_invites": (0, 100), "invite_hours": (1, 24 * 30), "server_icon": (0, 2 ** 31)}
@@ -608,6 +608,9 @@ class DB:
                     out[r["key"]] = json.loads(r["value"])
                 except ValueError:
                     pass
+        if out["server_name"] in ("", "Disnuts"):   # never named (Disnuts is the app): call it after the host
+            host = self.conn.execute("SELECT name FROM users WHERE is_admin=1 ORDER BY id LIMIT 1").fetchone()
+            out["server_name"] = f"{host[0]}'s server"[:SERVER_NAME_MAX] if host else "Private server"
         return out
 
     def set_server_setting(self, key: str, value):
