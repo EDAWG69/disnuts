@@ -26,6 +26,7 @@ this file. Each component keeps its own license; full texts ship with each packa
 | Inno Setup (the `DisnutsSetup.exe` installer and uninstaller stub) | Inno Setup License (permissive, see the project) | https://jrsoftware.org/isinfo.php |
 
 | Characters from Mixamo (Adobe): the profile portraits in `disnuts/web/kit/avatars/mixamo-*.jpg`, rendered from Mixamo characters (only the rendered pictures ship; no character files) | Mixamo terms (free to use in projects; raw character files are not redistributed) | https://www.mixamo.com |
+| Interface sounds (`disnuts/web/kit/sfx/*.webm`): made from Kenney's "Interface Sounds" and "UI Audio" packs (www.kenney.nl) and Freesound recordings by pillwave (423957), ReadeOnly (47646), magnuswaker (522164), hanneswannerberger (275630), Mihacappy (876593) and Moulaythami (842480); per-file list in `disnuts/web/kit/sfx/CREDITS.md` | CC0 1.0 (public domain) | https://kenney.nl, https://freesound.org |
 | Share Tech Mono (the app's typeface, `disnuts/web/kit/fonts/ShareTechMono-Regular.ttf`) | SIL Open Font License 1.1 (full text in `disnuts/web/kit/fonts/OFL.txt`) | https://fonts.google.com/specimen/Share+Tech+Mono |
 
 Not shipped: the build and test tools (Nuitka's compiler itself, PyInstaller, pytest,
