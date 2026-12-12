@@ -18,8 +18,9 @@ function fmtSize(n) { var u = ["B", "KB", "MB", "GB", "TB"], i = 0; while (n >= 
 function linkify(s) { return esc(s).replace(/\bhttps?:\/\/[^\s<]+/g, function (u) { return '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + "</a>"; }); }
 
 var toastT = null;
-function toast(msg) {
-  var el = $("toast"); el.textContent = msg; el.classList.add("show");
+function toast(msg, warn) {
+  var el = $("toast"); el.textContent = msg; el.classList.remove("show"); el.classList.toggle("warn", !!warn);
+  void el.offsetWidth; el.classList.add("show");
   clearTimeout(toastT); toastT = setTimeout(function () { el.classList.remove("show"); }, 2600);
 }
 
@@ -82,8 +83,15 @@ function avStyle(a, id) {   // inline style for an avatar spec (photo / portrait
   if (a.kind === "initials" && AV_COLORS[a.c]) return "background:" + AV_COLORS[a.c] + ";color:#fff";
   return "";
 }
+function hashName(n) { n = String(n || "").toLowerCase(); var h = 7; for (var i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0; return h; }
+// Someone who never picked a picture gets a steady portrait (same name = same face everywhere).
+function defaultAv(name) { return PRESETS && PRESETS.length ? { kind: "preset", id: PRESETS[hashName(name) % PRESETS.length] } : null; }
+// Every name keeps one colour (chat, lists, cards), online or not. No green: green means live voice only.
+var NAME_COLORS = ["#ffb642", "#7ec9d6", "#ffd65a", "#f08a3c", "#ec8f8f", "#b9a3f0", "#e3c79a", "#d9a6d0"];
+function nameColor(n) { return NAME_COLORS[hashName(n) % NAME_COLORS.length]; }
 function avHTML(name, cls, attrs, spec) {   // spec: show this avatar instead of the member's own (previews, me)
   var m = memberBy(name), a = spec !== undefined ? spec : m && m.avatar;
+  if (!a && spec === undefined) a = defaultAv(name);
   var id = (m && m.id) || (ME && ME.name === name ? ME.id : null);
   var st = avStyle(a, id), pic = !!(a && (a.kind === "photo" || a.kind === "preset") && st);
   return '<div class="av ' + (cls || "") + " " + avClass(name) + (pic ? " pic" : "") + '"' + (attrs || "") + (st ? ' style="' + st + '"' : "") + ">" + (pic ? "" : initial(name)) + "</div>";
@@ -181,7 +189,7 @@ function uploadPhoto(blob) {
     .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || "upload failed"); return j; }); });
 }
 function avPicker(el, nameOf, start) {
-  var cur = start || { kind: "initials", c: Math.floor(Math.random() * AV_COLORS.length) };
+  var cur = start || { kind: "initials", c: Math.floor(Math.random() * AV_COLORS.length) }, picked = !!start;
   function draw() {
     var nm = nameOf() || "?";
     var h = '<div class="avp-prev">' + avHTML(nm, "xl", "", cur) + '</div><div class="avp-opts">';
@@ -198,6 +206,7 @@ function avPicker(el, nameOf, start) {
   }
   el.onclick = function (e) {
     var b = e.target.closest("button"); if (!b) return;
+    picked = true;
     if (b.dataset.preset) cur = { kind: "preset", id: b.dataset.preset };
     else if (b.dataset.color) cur = { kind: "initials", c: +b.dataset.color };
     else if (b.dataset.avrand) {
@@ -212,7 +221,8 @@ function avPicker(el, nameOf, start) {
       .catch(function (er) { el.querySelector(".avp-err").textContent = er.message; });
   };
   draw();
-  loadPresets().then(draw);
+  // a new person starts on a random portrait (they can still pick a colour tile or upload a photo)
+  loadPresets().then(function (ps) { if (!picked && ps.length) cur = { kind: "preset", id: ps[Math.floor(Math.random() * ps.length)] }; draw(); });
   return { value: function () { return cur; }, redraw: draw };
 }
 $("pwForm").addEventListener("submit", function (e) {
@@ -291,6 +301,7 @@ function startApp() {
   $("roLink").textContent = location.protocol === "https:" ? "https · own cert" : "http (local)";
   if (started) return;
   started = true;
+  loadPresets().then(function () { renderMembers(); renderRail(); renderMeAv(); rerenderMsgs(); });
   loadMembers();
   loadNotices();
   loadClipsSummary();
@@ -311,7 +322,7 @@ function loadMembers() {
     renderMembers(); renderRail(); renderMeAv(); rerenderMsgs();
   }).catch(function () {});
 }
-function renderMeAv() { var el = $("meAv"); if (el && ME) el.outerHTML = avHTML(ME.name, "", ' id="meAv"', ME.avatar || null); }
+function renderMeAv() { var el = $("meAv"); if (el && ME) el.outerHTML = avHTML(ME.name, "", ' id="meAv"', ME.avatar || defaultAv(ME.name)); }
 /* ---- notices (your invite was used / approved, invite slots running low) ---- */
 function showNotices(list) {
   if (!list || !list.length) return;
@@ -371,14 +382,35 @@ function sockLost() {
   $("roDot").style.background = "var(--warn)"; $("roHead").textContent = "RECONNECTING…";
   clearTimeout(netBarT); netBarT = setTimeout(function () { if (!sock || sock.readyState !== 1) { setNetBar(true); if (sockTries <= 1) sfx("disconnected"); } }, 1500);
   var delay = Math.min(15000, 1000 * Math.pow(2, sockTries++)) * (0.75 + Math.random() * 0.5);
+  nextTryAt = Date.now() + delay;
   api("GET", "/api/me").then(function () {
     sockTimer = setTimeout(connect, delay);
   }).catch(function (e) {
     if (e.status === 401) { toast("You were logged out"); leaveVoice(true); setTimeout(function () { location.replace("/"); }, 1200); }
-    else { $("netBarT").textContent = "Can't reach the Disnuts server. Retrying…"; sockTimer = setTimeout(connect, delay); }
+    else { $("netBarT").textContent = "Can't reach the Disnuts server. Retrying…"; sockTimer = setTimeout(connect, delay); netState(); }
   });
 }
-function setNetBar(on) { clearTimeout(netBarT); $("netBar").hidden = !on; if (!on) $("netBarT").textContent = "Reconnecting to the server…"; }
+var lostAt = 0, downTick = null;
+function setNetBar(on) {
+  clearTimeout(netBarT); $("netBar").hidden = !on;
+  if (!on) { lostAt = 0; clearInterval(downTick); downTick = null; $("netBar").classList.remove("down"); $("netBarT").textContent = "Reconnecting to the server…"; }
+  else if (!lostAt) lostAt = Date.now();
+  netState();
+}
+// Reconnecting (amber) for the first ~15 s or 3 tries, then Server down (red) with the time to the next try.
+function netState() {
+  var bar = $("netBar"), on = !bar.hidden, down = on && (sockTries > 3 || (lostAt && Date.now() - lostAt > 15000));
+  bar.classList.toggle("down", !!down);
+  if (down) {
+    var left = Math.max(0, Math.ceil((nextTryAt - Date.now()) / 1000));
+    $("netBarT").textContent = "Server down. Trying again in " + left + " s.";
+    if (!downTick) downTick = setInterval(netState, 1000);
+  }
+  var inp = $("input"); inp.disabled = on; $("sendBtn").disabled = on;
+  inp.placeholder = on ? (down ? "The server is down. Messages can't be sent until it's back." : "Reconnecting… messages can't be sent right now.") : "Message #" + cur;
+}
+var nextTryAt = 0;
+$("netTry").addEventListener("click", function () { clearTimeout(sockTimer); sockTries = Math.min(sockTries, 1); $("netBarT").textContent = "Reconnecting to the server…"; $("netBar").classList.remove("down"); connect(); });
 function sendPing() { if (sock && sock.readyState === 1) sock.send(JSON.stringify({ type: "ping", t: performance.now() })); }
 setInterval(function () {
   if (sock && sock.readyState === 1 && Date.now() - lastSockMsg > 16000) { dbg("chat: no answer for 16 s"); sockLost(); return; }   // dead link that never closed
@@ -515,7 +547,7 @@ function moveCat(cat, d) {
 }
 function menuAt(html, x, y) {
   var m = $("pmenu");
-  m.innerHTML = html; m.hidden = false;
+  m.innerHTML = html; m.hidden = false; m.classList.remove("pcard");
   m.style.left = Math.min(x, innerWidth - 230) + "px"; m.style.top = Math.min(y, innerHeight - 200) + "px";
   var f = m.querySelector("button"); if (f) f.focus();
 }
@@ -887,7 +919,7 @@ function msgHTML(m, prev) {
   var day = !prev || fmtDay(prev.created_at) !== fmtDay(m.created_at) ? '<div class="day"><span class="lbl">' + esc(fmtDay(m.created_at)) + "</span></div>" : "";
   return day + '<div class="msg' + (cont ? " cont" : "") + '" data-id="' + m.id + '">' + avHTML(m.user) + "<div>" +
     (m.reply_to ? replyQuote(m) : "") +
-    (cont ? "" : '<div class="who"><b>' + esc(m.user) + "</b><time>" + fmtTime(m.created_at) + "</time></div>") + body + "</div>" + msgActions(m) + "</div>";
+    (cont ? "" : '<div class="who"><b style="--nc:' + nameColor(m.user) + '">' + esc(m.user) + "</b><time>" + fmtTime(m.created_at) + "</time></div>") + body + "</div>" + msgActions(m) + "</div>";
 }
 function rerenderMsgs() {   // re-draw without jumping (edits, deletes)
   var el = $("msgs"), near = el.scrollHeight - el.scrollTop - el.clientHeight < 120, top = el.scrollTop;
@@ -976,7 +1008,7 @@ $("msgs").addEventListener("contextmenu", function (e) {
   var row = e.target.closest(".msg[data-id]"), m = row && msgById(+row.dataset.id);
   if (!m || m.deleted || e.target.closest("a, video, audio, textarea") || String(getSelection())) return;   // keep the browser menu for links, media, selected text
   e.preventDefault();
-  var pm = $("pmenu");
+  var pm = $("pmenu"); pm.classList.remove("pcard");
   pm.innerHTML = '<div class="pm-h">' + esc(m.user) + " · " + esc(fmtTime(m.created_at)) + "</div>" +
     '<button class="pm-b" data-ma="reply">Reply</button>' + (canEdit(m) ? '<button class="pm-b" data-ma="edit">Edit</button>' : "") +
     '<button class="pm-b" data-ma="copy">Copy text</button>' + (canDelete(m) ? '<button class="pm-b danger" data-ma="del">Delete' + (mine(m) ? "" : " (host)") + "</button>" : "") +
@@ -1168,7 +1200,7 @@ var ACTIONS = [   // [id, label, default combo]. Every app shortcut lives here a
   ["chNext", "Next channel", "Alt+ArrowDown"],
   ["unreadNext", "Next unread channel", "Alt+Shift+ArrowDown"],
   ["markRead", "Mark all channels read", "Shift+Escape"],
-  ["carve", "Carve mode (stall walls)", ""]
+  ["carve", "Leave your mark (stall walls)", ""]
 ];
 for (var ci = 1; ci <= 9; ci++) ACTIONS.push(["ch" + ci, "Jump to channel " + ci, "Alt+Digit" + ci]);
 var SFX_EVENTS = [
@@ -1233,7 +1265,7 @@ var DEFAULTS = {
   inputDevice: "", outputDevice: "",
   inputMode: "vad", vadLevel: 0.04, pttRelease: 200,
   echoCancellation: true, noiseSuppression: true, autoGainControl: true,
-  outVolume: 1, volumes: {}, mutes: {},
+  master: 1, outVolume: 1, volumes: {}, mutes: {},
   sounds: { pack: "clean", volume: 0.5, events: {} },
   keybinds: {},
   adv: { opusBitrate: 48, stereo: false, fec: true, dtx: true, ptime: 20, vadHold: 350, vadRelease: 180,
@@ -1307,7 +1339,7 @@ function onSettingChanged(path) {
     }
     if (micTest) { stopMicTest(); startMicTest(); }
   }
-  if (path === "outputDevice" || path === "outVolume" || path.indexOf("volumes") === 0 || path.indexOf("mutes") === 0) { applyAllPeerAudio(); applySfxSink(); if (micTest) micTest.el.volume = Math.min(1, S.outVolume); }
+  if (path === "outputDevice" || path === "outVolume" || path === "master" || path.indexOf("volumes") === 0 || path.indexOf("mutes") === 0) { applyAllPeerAudio(); applySfxSink(); if (micTest) micTest.el.volume = Math.min(1, S.outVolume); }
   if (path.indexOf("adv.share") === 0) syncQualitySelect();
   if (path === "adv.opusBitrate") peers.forEach(tuneSenders);
   if (path === "adv.statsOverlay" || path === "perf.autoOpen" || path === "perf.keepPlaying") renderTiles();
@@ -1530,7 +1562,7 @@ function sfx(ev, force) {
   if (!pack || (!force && !s.events[ev]) || !pack[ev]) return;
   try {
     var ctx = sfxContext(), out = ctx.createGain(), t0 = ctx.currentTime + 0.01;
-    out.gain.value = Math.max(0, Math.min(1, s.volume)); out.connect(ctx.destination);
+    out.gain.value = Math.max(0, Math.min(1, s.volume * S.master)); out.connect(ctx.destination);
     pack[ev]({ t: function (dt, f, d, o) { synthTone(ctx, out, t0 + dt, f, d, o); }, n: function (dt, d, o) { synthNoise(ctx, out, t0 + dt, d, o); } });
     setTimeout(function () { out.disconnect(); }, 1500);
   } catch (e) { dbg("sound failed: " + e.message); }
@@ -1828,6 +1860,7 @@ function micFix() {
   else acquireMic();
 }
 $("micWarnBtn").addEventListener("click", micFix);
+$("micPickBtn").addEventListener("click", function () { openSettings("voice"); });
 $("micPill").addEventListener("click", openMicHelp);
 if (navigator.permissions && navigator.permissions.query) {
   navigator.permissions.query({ name: "microphone" }).then(function (p) {
@@ -2002,7 +2035,7 @@ function onSignal(rec, d) {
 }
 function volOf(name) { var v = S.volumes[nameKey(name)]; return typeof v === "number" ? v : 1; }
 function applyPeerAudio(rec) {
-  var vol = Math.max(0, Math.min(1, S.outVolume * volOf(rec.info.name))), off = deaf || !!S.mutes[nameKey(rec.info.name)];
+  var vol = Math.max(0, Math.min(1, S.master * S.outVolume * volOf(rec.info.name))), off = deaf || !!S.mutes[nameKey(rec.info.name)];
   rec.audioEls.forEach(function (el) {
     el.volume = vol; el.muted = off;
     if (el.setSinkId && (el.sinkId || "") !== (S.outputDevice || "")) el.setSinkId(S.outputDevice || "").catch(function (e) { dbg("output device: " + e.message); });
@@ -2252,14 +2285,24 @@ fgEvery(2000, function () {
 });
 
 /* per-person volume + local mute: right-click a tile, or click a name in the voice list */
+function peerStatus(name) {
+  var k = nameKey(name), v = voiceRoster.filter(function (p) { return nameKey(p.name) === k; })[0];
+  var on = online.some(function (n) { return nameKey(n) === k; });
+  return v ? "In " + vname(peerRoom(v)) + (v.sharing ? " · live" : "") + (v.mic ? "" : " · muted") : on ? "Online · not in voice" : "Offline";
+}
 function openPeerMenu(name, x, y) {
-  if (!name || nameKey(name) === nameKey(ME.name)) return;
-  var k = nameKey(name), m = $("pmenu");
-  m.innerHTML = '<div class="pm-h">' + esc(name) + '</div><label class="pm-r">Volume <input type="range" min="0" max="1" step="0.05" value="' + volOf(name) + '" data-pmv="' + esc(k) + '"><span>' + Math.round(volOf(name) * 100) + '%</span></label>' +
-    '<label class="pm-r"><input type="checkbox" data-pmm="' + esc(k) + '"' + (S.mutes[k] ? " checked" : "") + "> Mute for me</label>" +
-    '<div class="pm-n">Only changes what you hear.</div>';
+  if (!name || !ME) return;
+  var k = nameKey(name), m = $("pmenu"), you = k === nameKey(ME.name), mem = memberBy(name);
+  var h = '<div class="pc-top">' + avHTML(name, "xl") + '<div><div class="pm-h" style="--nc:' + nameColor(name) + '">' + esc(name) + "</div>" +
+    '<div class="pc-s">' + esc(peerStatus(name)) + (mem && mem.is_admin ? ' <span class="tag">HOST</span>' : "") + "</div></div></div>";
+  if (you) h += '<div class="pm-n">This is you.</div><button class="btn pc-b" data-pcact="profile">Edit profile</button>';
+  else h += '<label class="pm-r">Their volume <input type="range" min="0" max="1" step="0.05" value="' + volOf(name) + '" data-pmv="' + esc(k) + '"><span>' + Math.round(volOf(name) * 100) + '%</span></label>' +
+    '<label class="pm-r pm-chk"><span>Mute for me</span><span class="tg"><input type="checkbox" data-pmm="' + esc(k) + '"' + (S.mutes[k] ? " checked" : "") + "><span></span></span></label>" +
+    '<div class="pm-n">Only changes what you hear. ' + esc(name) + " isn't told.</div>";
+  h += '<button class="btn pc-b" data-pcact="copy" data-pcname="' + esc(name) + '">Copy username</button>';
+  m.innerHTML = h; m.classList.add("pcard");
   m.hidden = false;
-  m.style.left = Math.min(x, innerWidth - 230) + "px"; m.style.top = Math.min(y, innerHeight - 140) + "px";
+  m.style.left = Math.max(4, Math.min(x, innerWidth - 260)) + "px"; m.style.top = Math.max(4, Math.min(y, innerHeight - 230)) + "px";
 }
 $("pmenu").addEventListener("input", function (e) {
   var k = e.target.dataset.pmv; if (k === undefined) return;
@@ -2271,7 +2314,12 @@ $("pmenu").addEventListener("change", function (e) {
   if (e.target.checked) S.mutes[k] = true; else delete S.mutes[k];
   saveSettings(); applyAllPeerAudio(); renderTiles(); renderRail();
 });
-document.addEventListener("pointerdown", function (e) { if (!$("pmenu").hidden && !e.target.closest("#pmenu") && !e.target.closest("[data-vu]")) $("pmenu").hidden = true; });
+$("pmenu").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-pcact]"); if (!b) return;
+  if (b.dataset.pcact === "profile") { $("pmenu").hidden = true; openSettings("account"); }
+  else if (b.dataset.pcact === "copy") copyText(b.dataset.pcname, b);
+});
+document.addEventListener("pointerdown", function (e) { if (!$("pmenu").hidden && !e.target.closest("#pmenu") && !e.target.closest("[data-vu]") && !e.target.closest("[data-card]")) $("pmenu").hidden = true; });
 
 function toggleMute() {
   if (!inVoice) return;
@@ -2391,7 +2439,7 @@ function sRow(label, control, help, reset) {
 function cChk(path) { return '<label class="tg"><input type="checkbox" data-s="' + path + '"' + (getS(path) ? " checked" : "") + "><span></span></label>"; }
 var FMT = {
   vadLevel: function (v) { return Math.round(v / 0.15 * 100) + "%"; },
-  pttRelease: function (v) { return v + " ms"; }, outVolume: function (v) { return Math.round(v * 100) + "%"; },
+  pttRelease: function (v) { return v + " ms"; }, outVolume: function (v) { return Math.round(v * 100) + "%"; }, master: function (v) { return Math.round(v * 100) + "%"; },
   "sounds.volume": function (v) { return Math.round(v * 100) + "%"; }, "adv.opusBitrate": function (v) { return v + " kbps"; },
   "adv.vadHold": function (v) { return v + " ms"; }, "adv.vadRelease": function (v) { return v + " ms"; },
   "adv.shareBitrate": function (v) { return (v / 1000).toFixed(1) + " Mbps"; }
@@ -2419,7 +2467,7 @@ function renderSettings() {
   document.querySelectorAll("#setNav [data-sec]").forEach(function (b) { b.classList.toggle("on", b.dataset.sec === setSec); });
   $("setNav").querySelector("[data-sec=host]").hidden = !(ME && ME.is_admin);
   if (setSec === "host" && !(ME && ME.is_admin)) setSec = "voice";
-  var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, privacy: secPrivacy, perf: secPerf, advanced: secAdvanced, host: secHost }[setSec]();
+  var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, privacy: secPrivacy, display: secDisplay, perf: secPerf, advanced: secAdvanced, host: secHost }[setSec]();
   var body = $("setBody"), top = body.scrollTop;
   body.innerHTML = h; body.scrollTop = top;
   if (setSec === "account") { loadSessions(); accPick = avPicker($("accAv"), function () { return ME.name; }, ME.avatar || null); }
@@ -2428,6 +2476,22 @@ function renderSettings() {
   if (setSec === "advanced") { var el = $("dbgLog"); if (el) { el.textContent = LOG.join("\n"); el.scrollTop = el.scrollHeight; } }
   if (setSec === "perf") startUsage(); else stopUsage();
 }
+
+/* Settings > Display. The look is kept on this PC (it decides how the window is built, before anything loads). */
+function secDisplay() {
+  var classic = lookIsClassic();
+  var h = "<h2>Display</h2>";
+  h += sRow("Look", '<div class="seg" id="lookSeg"><button data-look="hud"' + (classic ? "" : ' class="on"') + '>Disnuts HUD</button><button data-look="classic"' + (classic ? ' class="on"' : "") + ">Classic look</button></div>",
+    "Classic look is the earlier Hot Lunch design. Switching reloads the window; voice rejoins by itself.");
+  return h;
+}
+$("setBody").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-look]"); if (!b) return;
+  if ((b.dataset.look === "classic") === lookIsClassic()) return;
+  try { if (b.dataset.look === "classic") localStorage.setItem("disnuts-look", "classic"); else localStorage.removeItem("disnuts-look"); } catch (_) {}
+  if (inVoice) markRejoin();
+  location.reload();
+});
 
 /* Settings > Performance. The usage line is measured here, in this window, and never leaves this PC. */
 function secPerf() {
@@ -2465,6 +2529,11 @@ function secVoice() {
     .map(function (d, i) { return [d.deviceId, d.label || "Output " + (i + 1)]; }));
   var canSink = "setSinkId" in HTMLMediaElement.prototype;
   var h = "<h2>Voice &amp; Audio</h2>";
+  h += '<div class="volblock" id="volBlock"><h3>Volume</h3>';
+  h += sRow("Master", cRng("master", 0, 1, 0.05), "Everything Disnuts plays.", "master");
+  h += sRow("Voice (your friends)", cRng("outVolume", 0, 1, 0.05), "Everyone's voice, all together. Each person's own volume is on their card.", "outVolume");
+  h += sRow("Effects (join, leave, mute sounds)", cRng("sounds.volume", 0, 1, 0.05), "Pick which sounds play in Sounds.", "sounds.volume");
+  h += "</div>";
   if (!devices.labels) h += '<p class="snote">Device names show up once Disnuts may use your mic. <button class="btn" id="askMicBtn">Allow mic</button></p>';
   h += sRow("Input device", cSel("inputDevice", ins), "The microphone Disnuts listens to.", "inputDevice");
   h += sRow("Output device", canSink ? cSel("outputDevice", outs) : '<span class="snote">This browser plays through the system default.</span>', "Where voices and sounds play.", canSink ? "outputDevice" : "");
@@ -2484,7 +2553,6 @@ function secVoice() {
   h += sRow("Echo cancellation", cChk("echoCancellation"), "Stops others hearing themselves through your speakers. Turn off only with headphones and a good mic.", "echoCancellation");
   h += sRow("Noise suppression", cChk("noiseSuppression"), "Filters fans, keyboards and hum.", "noiseSuppression");
   h += sRow("Automatic gain", cChk("autoGainControl"), "Evens out your volume. Turn off if your level pumps up and down.", "autoGainControl");
-  h += sRow("Output volume", cRng("outVolume", 0, 1, 0.05), "Everyone's voice, all together.", "outVolume");
   var others = members.filter(function (m) { return nameKey(m.name) !== nameKey(ME.name); });
   h += '<h3>People</h3><p class="snote">Only changes what you hear. Also: right-click someone\'s tile, or click their name in the voice list.</p><div class="plist">';
   others.forEach(function (m) {
@@ -2499,7 +2567,7 @@ function secVoice() {
 function secSounds() {
   var h = "<h2>Sounds</h2>";
   h += sRow("Sound pack", cSel("sounds.pack", [["clean", "Clean (soft chimes)"], ["hotlunch", "Hot Lunch (latch, hinge, drip, dryer)"], ["off", "Off"]]), "All sounds are made in code; nothing is downloaded.", "sounds.pack");
-  h += sRow("Sound volume", cRng("sounds.volume", 0, 1, 0.05), "", "sounds.volume");
+  h += sRow("Effects volume", cRng("sounds.volume", 0, 1, 0.05), "Also in Voice & Audio, under Volume.", "sounds.volume");
   h += '<h3>Events</h3><div class="evlist">';
   SFX_EVENTS.forEach(function (ev) {
     h += '<div class="evrow"><label class="tg"><input type="checkbox" data-s="sounds.events.' + ev[0] + '"' + (S.sounds.events[ev[0]] ? " checked" : "") + '><span></span></label><span class="n">' + esc(ev[1]) + "</span>" +
@@ -2826,17 +2894,28 @@ function meterTick() {
 function renderMembers() {
   var inV = {}; voiceRoster.forEach(function (p) { inV[p.name.toLowerCase()] = p; });
   var on = {}; online.forEach(function (n) { on[n.toLowerCase()] = 1; });
-  var h = "";
-  members.forEach(function (m) {
-    var k = m.name.toLowerCase(), v = inV[k];
-    var st = v ? "in " + vname(peerRoom(v)) + (v.sharing ? " · sharing" : "") : on[k] ? "online" : "offline";
-    if (m.is_admin) st += " · host";
-    h += '<div class="mem"' + (on[k] || v ? "" : ' style="opacity:.55"') + '>' + avHTML(m.name) + '<div><div class="n">' + esc(m.name) +
-      (m.name === ME.name ? " (you)" : "") + '</div><div class="s">' + esc(st) + "</div></div></div>";
+  var h = "", groups = [[], []];
+  members.forEach(function (m) { groups[on[m.name.toLowerCase()] || inV[m.name.toLowerCase()] ? 0 : 1].push(m); });
+  groups.forEach(function (g, gi) {
+    if (!g.length) return;
+    h += '<div class="mgrp lbl">' + (gi ? "Offline" : "Online") + " — " + g.length + "</div>";
+    g.forEach(function (m) {
+      var k = m.name.toLowerCase(), v = inV[k];
+      var st = v ? "in " + vname(peerRoom(v)) + (v.sharing ? " · sharing" : "") : on[k] ? "online" : "offline";
+      if (m.is_admin) st += " · host";
+      h += '<div class="mem' + (gi ? " off" : "") + (v ? " invoice" : "") + '" data-card="' + esc(m.name) + '" tabindex="0" role="button" title="' + esc(m.name) + ': volume, mute for me">' +
+        avHTML(m.name, "", ' data-talkname="' + esc(m.name) + '"') + '<div><div class="n" style="--nc:' + nameColor(m.name) + '">' + esc(m.name) +
+        (m.name === ME.name ? " (you)" : "") + '</div><div class="s">' + esc(st) + "</div></div>" + (v && !v.mic ? '<span class="mflag" title="Muted">' + I.micOff + "</span>" : "") + "</div>";
+    });
   });
   $("memList").innerHTML = h;
   $("memLbl").textContent = "Members — " + members.length;
 }
+$("memList").addEventListener("click", function (e) {
+  var r = e.target.closest("[data-card]"); if (!r) return;
+  var b = r.getBoundingClientRect(); openPeerMenu(r.dataset.card, b.left - 252, b.top);
+});
+$("memList").addEventListener("keydown", function (e) { if ((e.key === "Enter" || e.key === " ") && e.target.dataset.card) { e.preventDefault(); e.target.click(); } });
 function updateReadout() {
   $("roPing").textContent = rtt == null ? "-" : rtt; $("roPing2").textContent = rtt == null ? "-" : rtt;
   $("roOnline").textContent = online.length + " / " + members.length;
@@ -3003,8 +3082,9 @@ function pixelSVG(g) {
   rows.forEach(function (row, yy) { for (var xx = 0; xx < row.length; xx++) { var c = row[xx]; if (c !== "." && pal[c]) out += '<rect x="' + (xx + ox) + '" y="' + (yy + oy) + '" width="1" height="1" fill="' + pal[c] + '"/>'; } });
   return '<svg viewBox="0 0 ' + n + " " + n + '" shape-rendering="crispEdges">' + out + "</svg>";
 }
+function lookIsClassic() { try { return localStorage.getItem("disnuts-look") === "classic"; } catch (_) { return false; } }
 function applyTheme() {
-  document.documentElement.setAttribute("data-theme", "hotlunch");
+  document.documentElement.setAttribute("data-theme", lookIsClassic() ? "hotlunch" : "hud");
   $("glyph").innerHTML = pixelSVG(GLYPH);
 }
 
@@ -3024,7 +3104,8 @@ var wall = (function () {
   if (window.ResizeObserver) { var ro = new ResizeObserver(kick); ["app", "rail", "chs", "msgs", "dock", "readout"].forEach(function (id) { if ($(id)) ro.observe($(id)); }); }
   fgEvery(1000, kick);
   var tool = "key", color = "#1b2430", width = 1, carving = false, draft = null, draftZone = null, downPt = null, moved = false, sig = "", ver = 0;
-  function isToilet() { return document.documentElement.getAttribute("data-theme") === "hotlunch" && !$("app").hidden; }
+  function isToilet() { var t = document.documentElement.getAttribute("data-theme"); return (t === "hotlunch" || t === "hud") && !$("app").hidden; }
+  function hud() { return document.documentElement.getAttribute("data-theme") === "hud"; }
   function zones() {
     var z = [], W = innerWidth, navOpen = $("app").classList.contains("nav");
     var rail = $("rail"), rr = rail.getBoundingClientRect();
@@ -3037,7 +3118,10 @@ var wall = (function () {
     }
     var side = document.querySelector(".side"), sr = side.getBoundingClientRect();
     if (sr.width > 0) {
-      var secs = side.querySelectorAll("section"), ls = secs[secs.length - 1].getBoundingClientRect(), ro = $("readout").getBoundingClientRect();
+      var secs = Array.prototype.filter.call(side.querySelectorAll("section"), function (x) { return x.offsetParent; });
+      var ls = (secs.length ? secs[secs.length - 1] : side).getBoundingClientRect();
+      var ro = ($("readout").offsetParent ? $("readout") : $("carveTg")).getBoundingClientRect();
+      if (!secs.length) ls = { bottom: sr.top };
       if (ro.top - ls.bottom > 8) z.push({ id: "side", ox: sr.left, oy: sr.top, x0: sr.left + 2, y0: ls.bottom + 3, x1: sr.right - 2, y1: ro.top - 3 });
     }
     var m = $("msgs"), mr = m.getBoundingClientRect();
@@ -3053,6 +3137,7 @@ var wall = (function () {
     var dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
     for (var n = 0; n < 4000; n++) { out.push([x0, y0]); if (x0 === x1 && y0 === y1) break; var e2 = 2 * err; if (e2 >= dy) { err += dy; x0 += sx; } if (e2 <= dx) { err += dx; y0 += sy; } }
   }
+  function inkFor(c) { return hud() && c === "#1b2430" ? "#ffd391" : c; }   // navy Sharpie on the dark HUD panels reads as bone
   function drawItem(it, z) {
     var ox = z.ox / PX, oy = z.oy / PX;
     if (it.k === "line") {
@@ -3061,12 +3146,12 @@ var wall = (function () {
       if (it.t === "key") {
         ctx.fillStyle = EDGE; pix.forEach(function (q) { ctx.fillRect(q[0] + 1, q[1] + 1, it.w, it.w); });
         ctx.fillStyle = METAL; pix.forEach(function (q, j) { if ((j * 7 + it.s) % 9 !== 0) ctx.fillRect(q[0], q[1], it.w, it.w); });
-      } else { ctx.fillStyle = it.c; pix.forEach(function (q) { ctx.fillRect(q[0], q[1], it.w, it.w); }); }
+      } else { ctx.fillStyle = inkFor(it.c); pix.forEach(function (q) { ctx.fillRect(q[0], q[1], it.w, it.w); }); }
     } else if (it.k === "text") {
       ctx.save();
       ctx.translate(Math.round(ox + it.x / PX), Math.round(oy + it.y / PX)); ctx.rotate(it.r); ctx.textBaseline = "middle";
       if (it.t === "key") { ctx.font = "bold 8px Consolas, 'Courier New', monospace"; ctx.fillStyle = EDGE; ctx.fillText(it.txt, 1, 1); ctx.fillStyle = METAL; ctx.fillText(it.txt, 0, 0); }
-      else { ctx.font = "8px 'Segoe Print', 'Ink Free', 'Comic Sans MS', cursive"; ctx.globalAlpha = .72; ctx.fillStyle = it.c; ctx.fillText(it.txt, 0, 0); }
+      else { ctx.font = "8px 'Segoe Print', 'Ink Free', 'Comic Sans MS', cursive"; ctx.globalAlpha = .72; ctx.fillStyle = inkFor(it.c); ctx.fillText(it.txt, 0, 0); }
       ctx.restore();
     }
   }
@@ -3157,7 +3242,7 @@ var wall = (function () {
     }
     toast("Nothing of yours to undo");
   }
-  $("carveTg").addEventListener("click", function () { setCarving(!carving); if (carving) toast("Carve mode: scratch the empty stall walls. Everyone sees it."); });
+  $("carveTg").addEventListener("click", function () { setCarving(!carving); if (carving) toast("Leave your mark: draw on the empty stall walls. Everyone sees it."); });
   $("wallbar").addEventListener("click", function (e) {
     var b = e.target.closest("button"); if (!b) return;
     var bar = $("wallbar");
@@ -3202,7 +3287,10 @@ window.__disnuts = {
   get chatSocket() { return sock ? sock.readyState : -1; }, get settings() { return JSON.parse(JSON.stringify(S)); },
   get settingsSynced() { return settingsSynced; }, get newVersion() { return newVersion; },
   get sinks() { var o = []; peers.forEach(function (r) { r.audioEls.forEach(function (el) { o.push(el.sinkId || ""); }); }); return o; },
-  get volumes() { var o = []; peers.forEach(function (r) { r.audioEls.forEach(function (el) { o.push(el.volume); }); }); return o; }
+  get volumes() { var o = []; peers.forEach(function (r) { r.audioEls.forEach(function (el) { o.push(el.volume); }); }); return o; },
+  // read by kit/hud.js (the HUD look's mic meter and voice card)
+  get micOn() { return micOn; }, get deaf() { return deaf; }, get micLevel() { return lastLevel; }, get background() { return bgNow; },
+  fgEvery: fgEvery
 };
 
 boot();

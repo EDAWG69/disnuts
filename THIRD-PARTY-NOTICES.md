@@ -25,9 +25,8 @@ this file. Each component keeps its own license; full texts ship with each packa
 | pycparser | BSD-3-Clause | https://github.com/eliben/pycparser |
 | Inno Setup (the `DisnutsSetup.exe` installer and uninstaller stub) | Inno Setup License (permissive, see the project) | https://jrsoftware.org/isinfo.php |
 
-<!-- TODO when the preset portraits ship (port plan GAP-04), add this row:
-| Characters from Mixamo (Adobe) | Mixamo terms (free to use in projects; raw character files are not redistributed) | https://www.mixamo.com |
--->
+| Characters from Mixamo (Adobe): the profile portraits in `disnuts/web/kit/avatars/mixamo-*.jpg`, rendered from Mixamo characters (only the rendered pictures ship; no character files) | Mixamo terms (free to use in projects; raw character files are not redistributed) | https://www.mixamo.com |
+| Share Tech Mono (the app's typeface, `disnuts/web/kit/fonts/ShareTechMono-Regular.ttf`) | SIL Open Font License 1.1 (full text in `disnuts/web/kit/fonts/OFL.txt`) | https://fonts.google.com/specimen/Share+Tech+Mono |
 
 Not shipped: the build and test tools (Nuitka's compiler itself, PyInstaller, pytest,
 pytest-aiohttp, Playwright). The Debian server runs from source and installs its Python packages

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="hotlunch">
+<html lang="en" data-theme="hud">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,6 +7,7 @@
 <meta name="disnuts-web" content="__DISNUTS_WEB_VERSION__">
 <title>Disnuts</title>
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/kit/hud.css?v=__DISNUTS_WEB_VERSION__">
 </head>
 <body>
 <!-- login / sign up / set password -->
@@ -85,7 +86,7 @@
         <span class="dot"></span>
         <div><div class="t" id="dockT">Voice connected</div><div class="s" id="dockSub">Squad</div></div>
       </div>
-      <div class="micwarn" id="micWarn" hidden><span class="t" id="micWarnT"></span><button class="btn" id="micWarnBtn">Fix</button></div>
+      <div class="micwarn" id="micWarn" hidden><span class="t" id="micWarnT"></span><span class="mw-btns"><button class="btn" id="micWarnBtn">Fix</button><button class="btn" id="micPickBtn">Pick a mic</button></span></div>
       <div class="ctrls">
         <button class="ctrl" id="muteBtn" title="Mute"><span class="ic"></span><span>Mute</span></button>
         <button class="ctrl" id="deafBtn" title="Deafen"><span class="ic"></span><span>Deafen</span></button>
@@ -103,7 +104,7 @@
   <div class="navscrim" id="navScrim"></div>
 
   <main class="main" id="main">
-    <div class="netbar warn" id="netBar" hidden><span class="dot"></span><span id="netBarT">Reconnecting to the server…</span></div>
+    <div class="netbar warn" id="netBar" hidden><span class="dot"></span><span id="netBarT">Reconnecting to the server…</span><span class="grow"></span><button class="btn" id="netTry">Try now</button></div>
     <div class="netbar" id="verBar" hidden><span>A new version of Disnuts is ready.</span><span class="grow"></span><button class="btn accent" id="verReload">Reload</button><button class="btn" id="verLater">Later</button></div>
     <div class="netbar" id="soundBar" hidden><span>Sound is paused by the browser.</span><span class="grow"></span><button class="btn accent" id="soundOn">Turn sound on</button></div>
     <div class="chead">
@@ -150,7 +151,7 @@
         <input id="input" autocomplete="off" maxlength="4000" placeholder="Message #general">
         <button class="send" id="sendBtn">SEND</button>
       </div>
-      <div class="hint"><button class="carve-tg" id="carveTg" title="Carve the stall walls"><svg viewBox="0 0 12 4" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="1" y="0" width="1" height="1"/><rect x="2" y="0" width="1" height="1"/><rect x="3" y="0" width="1" height="1"/><rect x="0" y="1" width="1" height="1"/><rect x="4" y="1" width="1" height="1"/><rect x="5" y="1" width="1" height="1"/><rect x="6" y="1" width="1" height="1"/><rect x="7" y="1" width="1" height="1"/><rect x="8" y="1" width="1" height="1"/><rect x="9" y="1" width="1" height="1"/><rect x="10" y="1" width="1" height="1"/><rect x="11" y="1" width="1" height="1"/><rect x="0" y="2" width="1" height="1"/><rect x="4" y="2" width="1" height="1"/><rect x="7" y="2" width="1" height="1"/><rect x="9" y="2" width="1" height="1"/><rect x="1" y="3" width="1" height="1"/><rect x="2" y="3" width="1" height="1"/><rect x="3" y="3" width="1" height="1"/></svg>Carve</button><span>Enter to send · drop a clip anywhere to upload</span><span class="ro-mini"><span class="dot"></span>Private · own server · <span id="roPing2">-</span> ms</span></div>
+      <div class="hint"><button class="carve-tg" id="carveTg" title="Leave your mark on the stall walls"><svg viewBox="0 0 12 4" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><rect x="1" y="0" width="1" height="1"/><rect x="2" y="0" width="1" height="1"/><rect x="3" y="0" width="1" height="1"/><rect x="0" y="1" width="1" height="1"/><rect x="4" y="1" width="1" height="1"/><rect x="5" y="1" width="1" height="1"/><rect x="6" y="1" width="1" height="1"/><rect x="7" y="1" width="1" height="1"/><rect x="8" y="1" width="1" height="1"/><rect x="9" y="1" width="1" height="1"/><rect x="10" y="1" width="1" height="1"/><rect x="11" y="1" width="1" height="1"/><rect x="0" y="2" width="1" height="1"/><rect x="4" y="2" width="1" height="1"/><rect x="7" y="2" width="1" height="1"/><rect x="9" y="2" width="1" height="1"/><rect x="1" y="3" width="1" height="1"/><rect x="2" y="3" width="1" height="1"/><rect x="3" y="3" width="1" height="1"/></svg><span class="ct-t">Leave your mark</span></button><span>Enter to send · drop a clip anywhere to upload</span><span class="ro-mini"><span class="dot"></span>Private · own server · <span id="roPing2">-</span> ms</span></div>
     </div>
   </main>
 
@@ -203,6 +204,7 @@
       <button data-sec="keys">Keybinds</button>
       <button data-sec="account">Account</button>
       <button data-sec="privacy">Privacy</button>
+      <button data-sec="display">Display</button>
       <button data-sec="perf">Performance</button>
       <button data-sec="advanced">Advanced</button>
       <button data-sec="host" hidden>People (host)</button>
@@ -220,12 +222,12 @@
 <div id="audios" hidden></div>
 <canvas id="wallCanvas" aria-hidden="true"></canvas>
 <div class="wallbar" id="wallbar" hidden>
-  <span class="t">WALL</span>
-  <button data-tool="key" class="on" title="Scratch lines into the paint">Key</button>
-  <button data-tool="keytag" title="Carve letters">Key ABC</button>
+  <span class="t">Pick your tool</span>
+  <button data-tool="key" class="on" title="Scratch lines into the paint">Pocket knife</button>
+  <button data-tool="keytag" title="Carve letters">Knife letters</button>
   <span class="sep"></span>
   <button data-tool="marker" title="Sharpie lines">Sharpie</button>
-  <button data-tool="markertag" title="Sharpie text">Sharpie ABC</button>
+  <button data-tool="markertag" title="Sharpie text">Sharpie letters</button>
   <button class="sw on" data-color="#1b2430" style="--sw:#1b2430" title="Navy"></button>
   <button class="sw" data-color="#b3362b" style="--sw:#b3362b" title="Red"></button>
   <button class="sw" data-color="#2a5fa8" style="--sw:#2a5fa8" title="Blue"></button>
@@ -238,5 +240,6 @@
   <button id="wDone">Done</button>
 </div>
 <script src="/app.js"></script>
+<script src="/kit/hud.js?v=__DISNUTS_WEB_VERSION__"></script>
 </body>
 </html>

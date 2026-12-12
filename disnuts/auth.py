@@ -447,7 +447,7 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
 }
-APP_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+APP_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; "
            "connect-src 'self' ws: wss:; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; "
            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 STATIC = {"/": ("app.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -459,7 +459,7 @@ class WebFiles:
 
     `version()` is a short hash over the files being served; it changes when a hotfix lands, and
     the web app shows "new version available" when the hash it was loaded with is stale."""
-    NAMES = ("app.html", "app.js", "app.css")
+    NAMES = ("app.html", "app.js", "app.css", "kit/hud.css", "kit/hud.js")
 
     def __init__(self, override: Path | None):
         self.override = Path(override) if override else None
@@ -504,6 +504,30 @@ class WebFiles:
         return self.path(fname).read_bytes()
 
 
+    def kit_path(self, rel: str) -> Path | None:
+        """A file under web/kit/ (the hotfix folder's kit/ wins), or None for anything unsafe or missing."""
+        if not KIT_REL_RE.match(rel) or any(part in ("", ".", "..") or part.startswith(".") for part in rel.split("/")):
+            return None
+        roots = ([self.override / "kit"] if self.override is not None else []) + [WEB_DIR / "kit"]
+        for root in roots:
+            try:
+                base = root.resolve()
+                p = (root / rel).resolve()
+                p.relative_to(base)          # still inside kit/ after resolving links
+                if p.is_file():
+                    return p
+            except (OSError, ValueError):
+                continue
+        return None
+
+
+# The UI's own files (HUD stylesheet and script, fonts, portraits, the backdrop still, icons), served from web/kit/.
+KIT_TYPES = {".css": "text/css", ".js": "text/javascript", ".ttf": "font/ttf", ".woff2": "font/woff2",
+             ".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".svg": "image/svg+xml",
+             ".txt": "text/plain"}
+KIT_REL_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]*(/[A-Za-z0-9_][A-Za-z0-9_.\-]*){0,4}$")
+KIT_MAX = 4 * 1024 * 1024
+
 WEB_KEY = web.AppKey("web_files", WebFiles)
 VERSION_MARK = b"__DISNUTS_WEB_VERSION__"
 
@@ -517,6 +541,29 @@ async def static(request):
         headers["Content-Security-Policy"] = APP_CSP
         body = body.replace(VERSION_MARK, files.version().encode())
     return web.Response(body=body, content_type=ctype, charset="utf-8", headers=headers)
+
+
+async def kit_file(request):
+    """GET /kit/<path>: a UI asset. Only known file types, only inside web/kit/, never a directory listing."""
+    rel = request.match_info.get("tail", "")
+    ext = ("." + rel.rsplit(".", 1)[-1].lower()) if "." in rel else ""
+    ctype = KIT_TYPES.get(ext)
+    p = request.app[WEB_KEY].kit_path(rel) if ctype else None
+    if p is None:
+        return web.Response(status=404, text="not found", headers={"X-Content-Type-Options": "nosniff"})
+    try:
+        body = p.read_bytes()
+    except OSError:
+        return web.Response(status=404, text="not found", headers={"X-Content-Type-Options": "nosniff"})
+    if len(body) > KIT_MAX:
+        return web.Response(status=404, text="not found", headers={"X-Content-Type-Options": "nosniff"})
+    headers = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+               # code and styles follow hotfixes at once; pictures and fonts never change under the same name
+               "Cache-Control": "no-cache" if ext in (".css", ".js") else "public, max-age=604800"}
+    if ext == ".svg":
+        headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    text = ctype.startswith("text/")
+    return web.Response(body=body, content_type=ctype, charset="utf-8" if text else None, headers=headers)
 
 
 async def web_version(request):
@@ -540,6 +587,7 @@ def setup(app: web.Application, web_dir: Path | None = None):
     r.add_post("/api/logout-all", logout_all)
     for path in STATIC:
         r.add_get(path, static)
+    r.add_get("/kit/{tail:.+}", kit_file)
     r.add_post("/api/signup", signup)
     r.add_post("/api/login", login)
     r.add_post("/api/logout", logout)
