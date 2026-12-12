@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from aiohttp import WSMsgType, web
 
-from . import __version__, auth, avatars, channels, hangout, hostadmin, invites, messages, profiles
+from . import __version__, auth, avatars, channels, hangout, hostadmin, invites, messages, profiles, xp
 from .config import ServerConfig
 from .db import DB, normalize_channel
 
@@ -172,6 +172,7 @@ async def post_message(request):
     except ValueError as e:
         return err(str(e))
     await broadcast(request.app, msg)
+    await xp.on_posted(request.app, msg, request[USER_KEY]["id"])
     return web.json_response({"message": msg})
 
 
@@ -232,6 +233,7 @@ async def upload_clip(request):
     msg = db.add_message(ch, user, f"posted a clip: {name} ({human_size(size)})  ->  disnuts get {clip_id}",
                          kind="clip", clip_id=clip_id)
     await broadcast(app, msg)
+    await xp.on_posted(app, msg, request[USER_KEY]["id"])
     return web.json_response({"clip": clip})
 
 
@@ -324,6 +326,7 @@ async def ws_handler(request):
                     ch = await channels.ensure_text(app, user, data.get("channel") or conn.channel)
                     msg = db.add_message(ch, conn.name, str(data.get("text", "")), reply_to=data.get("reply_to"))
                     await broadcast(app, msg)
+                    await xp.on_posted(app, msg, conn.user_id)
                 else:
                     await ws.send_json({"type": "error", "error": f"unknown type {kind!r}"})
             except (ValueError, AttributeError) as e:
@@ -420,6 +423,7 @@ def create_app(cfg: ServerConfig, sweep_seconds: float = 5) -> web.Application:
     messages.setup(app)
     channels.setup(app)
     profiles.setup(app)
+    xp.setup(app)
     app.on_startup.append(_start_bg)
     app.on_cleanup.append(_stop_bg)
     return app
