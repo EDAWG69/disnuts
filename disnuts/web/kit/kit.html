@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="hotlunch" data-depth="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Disnuts UI kit</title>
+<link rel="stylesheet" href="kit.css">
+<script src="kit.js"></script>
+<style>
+/* demo page layout only; components live in kit.css */
+.demo-shell{position:relative;z-index:1;display:flex;gap:1rem;align-items:flex-start;padding:1rem;max-width:1500px;margin:0 auto}
+.demo-main{flex:1;min-width:0}
+.demo-chat{display:grid;grid-template-columns:16rem minmax(0,1fr) 13rem;gap:.8rem;height:calc(100vh - 6.5rem);min-height:30rem}
+.demo-chat > .k-win{min-height:0}
+.demo-scroll{overflow:auto;flex:1;min-height:0}
+.demo-parts{display:grid;grid-template-columns:repeat(auto-fill,minmax(22rem,1fr));gap:1rem;align-items:start}
+.demo-parts .k-win-bd{display:flex;flex-direction:column;gap:.8rem}
+.demo-swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:.4rem}
+.demo-swatches div{height:2.2rem;border:1px solid #000;display:flex;align-items:flex-end;padding:2px 4px;font-size:.7rem;color:#fff;text-shadow:0 1px 0 #000}
+.demo-ctx{padding:1.2rem;text-align:center;border:1px dashed var(--k-hi);color:var(--k-dim);cursor:context-menu}
+.demo-tools{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;padding:.7rem .9rem}
+@media (max-width:1100px){.demo-shell{flex-direction:column-reverse}.demo-shell > .k-dock{position:static;width:100%}}
+@media (max-width:900px){.demo-chat{grid-template-columns:1fr;height:auto}.demo-chat > .k-win{min-height:18rem}}
+</style>
+</head>
+<body class="k-body">
+
+<header class="k-menubar">
+  <a class="k-logo" href="#chat">DISNUTS</a>
+  <nav class="k-tabs" data-k-tabs aria-label="Sections">
+    <button class="k-tab" type="button" id="tab-chat" aria-controls="view-chat" aria-selected="true"><i class="k-ic" aria-hidden="true">&#128172;</i>Chat <span class="k-badge">3</span></button>
+    <button class="k-tab" type="button" id="tab-avatars" aria-controls="view-avatars"><i class="k-ic" aria-hidden="true">&#127183;</i>Avatars</button>
+    <button class="k-tab" type="button" id="tab-clips" aria-controls="view-clips"><i class="k-ic" aria-hidden="true">&#127902;</i>Clips</button>
+    <button class="k-tab" type="button" id="tab-parts" aria-controls="view-parts"><i class="k-ic" aria-hidden="true">&#128295;</i>Kit parts</button>
+  </nav>
+  <span class="k-spacer"></span>
+  <span class="k-graf" aria-hidden="true">mop squad 4 life</span>
+  <button class="k-btn k-btn--sm" type="button" data-k-open="theme-panel" aria-expanded="true" data-tip="Themes and display" data-tip-pos="bottom">&#127912; Theme</button>
+  <button class="k-userchip" type="button" data-k-menu="user-menu"><span class="k-avatar js-me"></span><span class="js-me-name">janitor_joe</span><span class="k-caret" aria-hidden="true">&#9660;</span></button>
+</header>
+
+<div class="k-ticker" role="marquee" aria-label="News ticker"><div class="k-ticker-track">
+  <span>WELCOME BACK</span><span>3 IN VOICE: SQUAD</span><span>NEW AVATAR: BUSINESS EXPENSE COW</span><span>EVERY AVATAR IS FREE</span><span>NO ONE KNOWS WHAT THE MYSTERY MEAT IS</span>
+</div></div>
+
+<div class="demo-shell">
+<main class="demo-main">
+
+<!-- ================= CHAT TEMPLATE ================= -->
+<section id="view-chat" role="tabpanel" aria-labelledby="tab-chat">
+  <div class="demo-chat">
+    <aside class="k-win" aria-label="Channels">
+      <div class="k-win-hd"><h2 class="k-win-title">Channels</h2><button class="k-btn k-btn--sm k-btn--icon" type="button" data-tip="New channel" data-k-toast="Channel making lives in the real app">+</button></div>
+      <div class="demo-scroll">
+        <div class="k-list-hd">Text</div>
+        <ul class="k-list">
+          <li><button class="k-row" type="button" aria-current="true"><i class="k-ic">#</i><span class="k-name">general</span></button></li>
+          <li><button class="k-row is-unread" type="button"><i class="k-ic">#</i><span class="k-name">memes</span><span class="k-badge">3</span></button></li>
+          <li><button class="k-row" type="button"><i class="k-ic">#</i><span class="k-name">homework-help</span></button></li>
+          <li><button class="k-row" type="button"><i class="k-ic">#</i><span class="k-name">lost-and-found</span></button></li>
+        </ul>
+        <div class="k-list-hd">Voice</div>
+        <ul class="k-list">
+          <li><button class="k-row is-on" type="button"><i class="k-ic">&#128266;</i><span class="k-name">Squad</span><span class="k-sub">3</span></button></li>
+          <li class="k-member is-speaking"><div class="k-row k-row--indent"><span class="k-avatar k-avatar--sm" data-k-avatar="chef-female"></span><span class="k-name">sloppy_jo</span><span class="k-eq" aria-label="speaking"><i></i><i></i><i></i></span></div></li>
+          <li class="k-member"><div class="k-row k-row--indent"><span class="k-avatar k-avatar--sm js-me"></span><span class="k-name js-me-name">janitor_joe</span></div></li>
+          <li class="k-member"><div class="k-row k-row--indent"><span class="k-avatar k-avatar--sm" data-k-avatar="casual-male"></span><span class="k-name">tuba_tim</span><span class="k-muted-ic" aria-label="muted" data-tip="Muted">&#10006;</span></div></li>
+          <li><button class="k-row" type="button"><i class="k-ic">&#128266;</i><span class="k-name">Detention</span><span class="k-sub">0</span></button></li>
+        </ul>
+      </div>
+      <div class="k-voicebar" aria-label="Voice controls">
+        <div class="k-voice-status"><b>CONNECTED</b><span>Squad</span></div>
+        <button class="k-vbtn" type="button" data-k-press aria-pressed="false" aria-label="Mute mic" data-tip="Mute"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="k-slash" d="M3 3l18 18"/></svg></button>
+        <button class="k-vbtn" type="button" data-k-press aria-pressed="false" aria-label="Deafen" data-tip="Deafen"><svg viewBox="0 0 24 24"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="6"/><rect x="17" y="14" width="4" height="6"/><path class="k-slash" d="M3 3l18 18"/></svg></button>
+        <button class="k-vbtn" type="button" data-k-press data-k-kind="share" aria-pressed="false" aria-label="Share screen" data-tip="Share screen"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12"/><path d="M8 20h8M12 16v4M12 13V7M9 10l3-3 3 3"/></svg></button>
+        <button class="k-vbtn k-vbtn--leave js-leave" type="button" aria-label="Leave voice" data-tip="Leave"><svg viewBox="0 0 24 24"><path d="M3 14c5-5 13-5 18 0l-2 3-4-2v-3a10 10 0 0 0-6 0v3l-4 2z"/></svg></button>
+      </div>
+    </aside>
+
+    <section class="k-win" aria-label="Messages">
+      <div class="k-win-hd"><h2 class="k-win-title">#general</h2><div class="k-search" style="max-width:14rem;flex:0 1 14rem"><input class="k-input" type="search" placeholder="search chat" aria-label="Search chat"></div></div>
+      <div class="demo-scroll"><div class="k-chat js-chat">
+        <div class="k-msg k-msg--sys">Today</div>
+        <article class="k-msg" data-k-context="msg-menu" tabindex="0">
+          <span class="k-avatar" data-k-avatar="chef-female"></span>
+          <div class="k-msg-main"><div class="k-msg-head"><span class="k-msg-author">sloppy_jo</span><span class="k-msg-time">3:02 PM</span></div>
+          <p class="k-msg-text">who left a tray in stall 2. again.</p></div>
+          <div class="k-msg-actions"><button class="k-btn k-btn--sm" type="button" data-act="reply">Reply</button><button class="k-btn k-btn--sm" type="button" data-act="edit">Edit</button><button class="k-btn k-btn--sm k-btn--danger" type="button" data-act="delete">Delete</button></div>
+        </article>
+        <article class="k-msg" data-k-context="msg-menu" tabindex="0">
+          <span class="k-avatar" data-k-avatar="zombie-male"></span>
+          <div class="k-msg-main"><div class="k-msg-head"><span class="k-msg-author">brainz</span><span class="k-msg-time">3:04 PM</span></div>
+          <p class="k-msg-text">not me. i only eat the <code>mystery meat</code></p></div>
+          <div class="k-msg-actions"><button class="k-btn k-btn--sm" type="button" data-act="reply">Reply</button><button class="k-btn k-btn--sm" type="button" data-act="edit">Edit</button><button class="k-btn k-btn--sm k-btn--danger" type="button" data-act="delete">Delete</button></div>
+        </article>
+        <article class="k-msg" data-k-context="msg-menu" tabindex="0">
+          <span class="k-avatar js-me"></span>
+          <div class="k-msg-main"><div class="k-msg-reply">&#8627; sloppy_jo: who left a tray in stall 2. again.</div><div class="k-msg-head"><span class="k-msg-author js-me-name">janitor_joe</span><span class="k-msg-time">3:05 PM</span></div>
+          <p class="k-msg-text">mopping it now. hop in Squad, I'm sharing the hallway cam</p></div>
+          <div class="k-msg-actions"><button class="k-btn k-btn--sm" type="button" data-act="reply">Reply</button><button class="k-btn k-btn--sm" type="button" data-act="edit">Edit</button><button class="k-btn k-btn--sm k-btn--danger" type="button" data-act="delete">Delete</button></div>
+        </article>
+        <div class="k-msg k-msg--sys">tuba_tim joined Squad</div>
+      </div></div>
+      <form class="k-composer js-composer"><input class="k-input" name="t" placeholder="message #general" aria-label="Message" autocomplete="off"><button class="k-btn k-btn--primary" type="submit">Send</button></form>
+    </section>
+
+    <aside class="k-win" aria-label="Members">
+      <div class="k-win-hd"><h2 class="k-win-title">Members</h2></div>
+      <div class="demo-scroll">
+        <div class="k-list-hd">Online &mdash; 4</div>
+        <ul class="k-list js-members">
+          <li class="k-member is-speaking"><div class="k-row"><span class="k-avatar" data-k-avatar="chef-female"><i class="k-dot k-dot--on"></i></span><span class="k-name">sloppy_jo</span><span class="k-eq" aria-label="speaking"><i></i><i></i><i></i></span></div></li>
+          <li class="k-member"><div class="k-row"><span class="k-avatar js-me-dot"></span><span class="k-name js-me-name">janitor_joe</span><span class="k-eq" aria-label="speaking"><i></i><i></i><i></i></span></div></li>
+          <li class="k-member"><div class="k-row"><span class="k-avatar" data-k-avatar="casual-male"><i class="k-dot k-dot--dnd"></i></span><span class="k-name">tuba_tim</span><span class="k-eq" aria-label="speaking"><i></i><i></i><i></i></span></div></li>
+          <li class="k-member"><div class="k-row"><span class="k-avatar" data-k-avatar="zombie-male"><i class="k-dot k-dot--idle"></i></span><span class="k-name">brainz</span><span class="k-sub">idle</span></div></li>
+        </ul>
+        <div class="k-list-hd">Offline &mdash; 2</div>
+        <ul class="k-list" style="opacity:.55">
+          <li class="k-member"><div class="k-row"><span class="k-avatar" data-k-avatar="old-classy-female"><i class="k-dot"></i></span><span class="k-name">sub_sandy</span></div></li>
+          <li class="k-member"><div class="k-row"><span class="k-avatar" data-k-avatar="wizard"><i class="k-dot"></i></span><span class="k-name">moss_boss</span></div></li>
+        </ul>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<!-- ================= AVATARS ================= -->
+<section id="view-avatars" role="tabpanel" aria-labelledby="tab-avatars" hidden>
+  <div class="k-win" style="max-width:1040px;margin:0 auto">
+    <div class="k-win-hd"><h2 class="k-win-title">Avatars</h2><button class="k-x" type="button" aria-label="Close" data-k-toast="In the app this closes the window">&#10005;</button></div>
+    <div class="k-profile">
+      <span class="k-avatar k-avatar--lg js-me"></span>
+      <div><div class="k-profile-name js-me-name">janitor_joe</div><div class="k-profile-sub">LVL 7 &middot; MOP SQUAD</div>
+        <div class="k-xp" role="progressbar" aria-label="Level progress" aria-valuenow="38" aria-valuemin="0" aria-valuemax="100" style="--k-val:38%;width:16rem"><i></i></div>
+        <div class="k-dim" style="font-size:.8rem;margin-top:.3rem">380 / 1000 XP to LVL 8</div></div>
+    </div>
+    <div class="k-subtabs" data-k-tabs aria-label="Profile sections">
+      <button class="k-tab" type="button" aria-controls="sub-profile">Profile</button>
+      <button class="k-tab" type="button" aria-controls="sub-avatars" aria-selected="true">Avatars</button>
+      <button class="k-tab" type="button" aria-controls="sub-badges">Badges</button>
+      <button class="k-tab" type="button" aria-controls="sub-stats">Stats</button>
+    </div>
+    <div id="sub-profile" hidden><div class="k-section k-stack" style="max-width:28rem">
+      <label class="k-field"><span class="k-label">Display name</span><input class="k-input js-name" value="janitor_joe" maxlength="24"></label>
+      <label class="k-field"><span class="k-label">Status</span><input class="k-input" placeholder="what are you up to?"></label>
+    </div></div>
+    <div id="sub-avatars">
+      <div class="demo-tools">
+        <div class="k-search"><input class="k-input js-av-search" type="search" placeholder="search avatars" aria-label="Search avatars"></div>
+        <button class="k-btn js-random" type="button">&#127922; Random</button>
+        <label class="k-btn">&#11014; Upload photo<input class="k-sr js-upload" type="file" accept="image/png,image/jpeg,image/gif,image/webp"></label>
+      </div>
+      <div class="k-sunk" style="padding:.9rem"><div class="k-grid js-av-grid" style="--k-card-w:8.5rem"></div></div>
+    </div>
+    <div id="sub-badges" hidden><div class="k-empty"><div class="k-empty-art" aria-hidden="true">&#9733;</div><div class="k-empty-title">No badges yet</div><div>Hang out in voice and they show up here.</div></div></div>
+    <div id="sub-stats" hidden><div class="k-section k-stack" style="max-width:28rem">
+      <div><span class="k-label">Voice time</span><div class="k-xp" style="--k-val:72%"><i></i></div></div>
+      <div><span class="k-label">Messages</span><div class="k-xp" style="--k-val:45%"><i></i></div></div>
+      <div><span class="k-label">Clips shared</span><div class="k-xp k-xp--striped" style="--k-val:18%"><i></i></div></div>
+    </div></div>
+    <div class="k-win-ft"><span class="js-av-count">16 AVATARS</span><span>ALL FREE <b>&#9679;</b> NO COINS</span></div>
+  </div>
+</section>
+
+<!-- ================= CLIPS (empty state) ================= -->
+<section id="view-clips" role="tabpanel" aria-labelledby="tab-clips" hidden>
+  <div class="k-win" style="max-width:720px;margin:0 auto">
+    <div class="k-win-hd"><h2 class="k-win-title">Clips</h2></div>
+    <div class="k-empty"><div class="k-empty-art" aria-hidden="true">&#127902;</div><div class="k-empty-title">No clips yet</div>
+      <div>Hit your clip key during a hangout and the last 30 seconds land here.</div>
+      <button class="k-btn k-btn--primary" type="button" data-k-toast="Clip saved (demo)">Save a clip</button></div>
+  </div>
+</section>
+
+<!-- ================= KIT PARTS ================= -->
+<section id="view-parts" role="tabpanel" aria-labelledby="tab-parts" hidden>
+  <div class="demo-parts">
+    <div class="k-win"><div class="k-win-hd"><h2 class="k-win-title">Buttons</h2><button class="k-x" type="button" aria-label="Close" data-k-close>&#10005;</button></div>
+      <div class="k-win-bd">
+        <div class="k-row-flex"><button class="k-btn" type="button">Normal</button><button class="k-btn k-btn--primary" type="button">Primary</button><button class="k-btn k-btn--danger" type="button">Danger</button></div>
+        <div class="k-row-flex"><button class="k-btn" type="button" data-k-press aria-pressed="true">Pressed</button><button class="k-btn" type="button" disabled>Disabled</button><button class="k-btn k-btn--ghost" type="button">Ghost</button></div>
+        <div class="k-row-flex"><button class="k-btn k-btn--sm" type="button">Small</button><button class="k-btn k-btn--icon" type="button" aria-label="Settings" data-tip="Icon button">&#9881;</button><span class="k-badge">NEW</span><span class="k-badge k-badge--alt">7</span><span class="k-badge k-badge--danger">!</span></div>
+      </div></div>
+
+    <div class="k-win"><div class="k-win-hd"><h2 class="k-win-title">Inputs</h2></div>
+      <div class="k-win-bd">
+        <div class="k-search"><input class="k-input" type="search" placeholder="search everything" aria-label="Search"></div>
+        <label class="k-field"><span class="k-label">Text</span><input class="k-input" placeholder="type here"></label>
+        <label class="k-field"><span class="k-label">Select</span><select class="k-select"><option>Squad</option><option>Detention</option><option>Library (quiet)</option></select></label>
+        <label class="k-field"><span class="k-label">Notes</span><textarea class="k-input" placeholder="multi-line"></textarea></label>
+      </div></div>
+
+    <div class="k-win"><div class="k-win-hd"><h2 class="k-win-title">Controls</h2></div>
+      <div class="k-win-bd k-win-bd--flush">
+        <div class="k-setrow">Push to talk<button class="k-switch" aria-label="Push to talk"></button></div>
+        <div class="k-setrow">Noise gate<button class="k-switch" aria-checked="true" aria-label="Noise gate"></button></div>
+        <div class="k-setrow">Quality<div class="k-seg" aria-label="Quality"><button data-value="low">LOW</button><button data-value="med" aria-checked="true">MED</button><button data-value="high">HIGH</button></div></div>
+        <div class="k-setrow" style="gap:1rem">Volume<input class="k-range" id="vol" type="range" min="0" max="200" value="100" data-k-unit="%" aria-label="Volume"><output for="vol" style="width:3.5rem;text-align:right">100%</output></div>
+      </div></div>
+
+    <div class="k-win"><div class="k-win-hd"><h2 class="k-win-title">Progress &amp; tips</h2></div>
+      <div class="k-win-bd">
+        <div><span class="k-label">XP</span><div class="k-xp" role="progressbar" aria-label="XP" aria-valuenow="38" style="--k-val:38%"><i></i></div></div>
+        <div><span class="k-label">Uploading clip</span><div class="k-xp k-xp--striped js-upbar" role="progressbar" aria-label="Upload" style="--k-val:64%"><i></i></div></div>
+        <div class="k-row-flex"><button class="k-btn" type="button" data-tip="I'm a tooltip">Hover me</button><button class="k-btn" type="button" data-tip="Below, too" data-tip-pos="bottom">Or me</button><span>Press <span class="k-kbd">Ctrl</span>+<span class="k-kbd">K</span></span></div>
+      </div></div>
+
+    <div class="k-win"><div class="k-win-hd"><h2 class="k-win-title">Menus &amp; dialogs</h2></div>
+      <div class="k-win-bd">
+        <div class="k-row-flex">
+          <button class="k-btn" type="button" data-k-open="dlg-demo">Open modal</button>
+          <button class="k-btn k-btn--danger js-confirm" type="button">Confirm delete</button>
+          <button class="k-btn" type="button" data-k-menu="user-menu">Dropdown &#9660;</button>
+        </div>
+        <div class="k-row-flex">
+          <button class="k-btn k-btn--sm" type="button" data-k-toast="Saved. Nice.">Toast</button>
+          <button class="k-btn k-btn--sm" type="button" data-k-toast="Mic is getting loud" data-k-toast-kind="warn">Warn toast</button>
+          <button class="k-btn k-btn--sm" type="button" data-k-toast="Could not reach the server" data-k-toast-kind="err">Error toast</button>
+        </div>
+        <div class="demo-ctx" data-k-context="msg-menu" tabindex="0">Right-click here (or Shift+F10) for a context menu</div>
+      </div></div>
+
+    <div class="k-win"><div class="k-win-hd"><h2 class="k-win-title">Cards</h2></div>
+      <div class="k-win-bd"><div class="k-grid" style="--k-card-w:7rem">
+        <div class="k-card"><div class="k-card-title">Squad</div><div class="k-card-meta">3 in voice</div><button class="k-btn k-btn--sm k-btn--primary" type="button">Join</button></div>
+        <div class="k-card"><div class="k-card-title">Detention</div><div class="k-card-meta">empty</div><button class="k-btn k-btn--sm" type="button">Join</button></div>
+        <div class="k-card"><div class="k-card-title">Library</div><div class="k-card-meta">quiet room</div><button class="k-btn k-btn--sm" type="button">Join</button></div>
+      </div></div></div>
+
+    <div class="k-win"><div class="k-win-hd"><h2 class="k-win-title">Empty state</h2></div>
+      <div class="k-empty" style="padding:1.5rem"><div class="k-empty-art" aria-hidden="true">&#128221;</div><div class="k-empty-title">Nothing here</div><div>Say something to get it going.</div></div></div>
+
+    <div class="k-win"><div class="k-win-hd"><h2 class="k-win-title">Tokens</h2></div>
+      <div class="k-win-bd"><div class="demo-swatches">
+        <div style="background:var(--k-page)">page</div><div style="background:var(--k-bg1)">bg1</div><div style="background:var(--k-bg2)">bg2</div><div style="background:var(--k-well)">well</div>
+        <div style="background:var(--k-hi)">hi</div><div style="background:var(--k-acc);color:var(--k-acc-ink);text-shadow:none">acc</div><div style="background:var(--k-acc2);color:#000;text-shadow:none">acc2</div><div style="background:var(--k-danger)">danger</div>
+      </div>
+      <div><span style="color:var(--k-bright)">bright</span> &middot; <span>text</span> &middot; <span class="k-dim">dim</span> &middot; <span class="k-acc">accent</span> &middot; <span class="k-acc2">accent 2</span></div></div></div>
+  </div>
+</section>
+</main>
+
+<!-- theme panel: docked beside the main window so it never covers its controls -->
+<aside class="k-win k-dock" id="theme-panel" aria-label="Themes">
+  <div class="k-win-hd"><h2 class="k-win-title">Themes</h2><button class="k-x" type="button" aria-label="Close themes" data-k-close>&#10005;</button></div>
+  <div class="k-themes" role="radiogroup" aria-label="Theme">
+    <button class="k-th" type="button" role="radio" data-k-theme="hotlunch"><span class="k-th-pv" style="background:#171a16"><i style="background:#2a2f27"></i><b><u style="background:#d8cfb8"></u><u style="background:#d8cfb8"></u><u style="background:#9be22d"></u></b></span><span class="k-th-n">HOT LUNCH</span><span class="k-th-d">stall grime, mystery meat</span></button>
+    <button class="k-th" type="button" role="radio" data-k-theme="tonka"><span class="k-th-pv" style="background:#1d1a12"><i style="background:#3a3216"></i><b><u style="background:#ffc21a"></u><u style="background:#ffc21a"></u><u style="background:#ff8a2a"></u></b></span><span class="k-th-n">TONKA</span><span class="k-th-d">yellow steel, sandbox</span></button>
+    <button class="k-th" type="button" role="radio" data-k-theme="koolaid"><span class="k-th-pv" style="background:#1e0f1a"><i style="background:#3a1430"></i><b><u style="background:#ff4f96"></u><u style="background:#ff4f96"></u><u style="background:#4fd8ff"></u></b></span><span class="k-th-n">KOOL-AID</span><span class="k-th-d">oh yeah. sugar rush</span></button>
+    <button class="k-th" type="button" role="radio" data-k-theme="wizard"><span class="k-th-pv" style="background:#101a14"><i style="background:#1d3325"></i><b><u style="background:#7cd67a"></u><u style="background:#7cd67a"></u><u style="background:#c9a0ff"></u></b></span><span class="k-th-n">FOREST WIZARD</span><span class="k-th-d">moss, mushrooms, magic</span></button>
+    <button class="k-th" type="button" role="radio" data-k-theme="nightshift"><span class="k-th-pv" style="background:#11141c"><i style="background:#222a3b"></i><b><u style="background:#5ab0ff"></u><u style="background:#5ab0ff"></u><u style="background:#ffd166"></u></b></span><span class="k-th-n">NIGHT SHIFT</span><span class="k-th-d">3am gas station glow</span></button>
+  </div>
+  <div class="k-setrow">Depth<div class="k-seg" data-k-setting="depth" aria-label="Depth"><button data-value="0">FLAT</button><button data-value="1">BEVEL</button><button data-value="2">DEEP</button></div></div>
+  <div class="k-setrow">CRT scanlines<button class="k-switch" data-k-setting="crt" aria-label="CRT scanlines"></button></div>
+  <div class="k-setrow">Graffiti<button class="k-switch" data-k-setting="graffiti" aria-label="Graffiti"></button></div>
+  <div class="k-setrow">Motion<button class="k-switch" data-k-setting="motion" aria-label="Motion"></button></div>
+  <div class="k-setrow">Text size<div class="k-seg" data-k-setting="text" aria-label="Text size"><button data-value="s">S</button><button data-value="m">M</button><button data-value="l">L</button></div></div>
+</aside>
+</div>
+
+
+<!-- ================= MENUS + DIALOG ================= -->
+<div class="k-menu" id="user-menu" hidden>
+  <button class="k-menu-item" type="button" data-value="avatars">&#127183; Change avatar</button>
+  <button class="k-menu-item" type="button" data-value="theme">&#127912; Theme <kbd>T</kbd></button>
+  <button class="k-menu-item" type="button" data-value="parts">&#128295; Kit parts</button>
+  <div class="k-menu-sep" role="separator"></div>
+  <button class="k-menu-item k-menu-item--danger" type="button" data-value="signout">Sign out</button>
+</div>
+<div class="k-menu" id="msg-menu" hidden>
+  <button class="k-menu-item" type="button" data-value="reply">Reply <kbd>R</kbd></button>
+  <button class="k-menu-item" type="button" data-value="edit">Edit <kbd>E</kbd></button>
+  <button class="k-menu-item" type="button" data-value="copy">Copy text</button>
+  <div class="k-menu-sep" role="separator"></div>
+  <button class="k-menu-item k-menu-item--danger" type="button" data-value="delete">Delete <kbd>Del</kbd></button>
+</div>
+
+<dialog class="k-modal" id="dlg-demo" aria-labelledby="dlg-demo-t">
+  <div class="k-win-hd"><h2 class="k-win-title" id="dlg-demo-t">Invite a friend</h2><button class="k-x" type="button" aria-label="Close" data-k-close>&#10005;</button></div>
+  <div class="k-win-bd k-stack">
+    <p style="margin:0">Make a one-time invite code. It works once and runs out after a day.</p>
+    <label class="k-field"><span class="k-label">Their name</span><input class="k-input" placeholder="name"></label>
+  </div>
+  <div class="k-modal-actions"><button class="k-btn" type="button" data-k-close>Cancel</button><button class="k-btn k-btn--primary" type="button" data-k-close value="ok" data-k-toast="Invite made (demo)">Make code</button></div>
+</dialog>
+
+<div class="k-toasts" aria-live="polite"></div>
+
+<script>
+/* demo wiring: shows how app code talks to the kit */
+(function () {
+  var K = window.DisnutsKit, A = K.avatar;
+  var ME_KEY = "disnuts.kit.me", CUSTOM_KEY = "disnuts.kit.custom";
+  function get(k, d) { try { var v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } }
+  function put(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { K.toast("Could not save here (storage full or blocked)", { kind: "warn" }); } }
+  function qa(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+
+  var me = get(ME_KEY, "worker-male");
+  if (typeof me !== "string" || !(A.presets[me] || /^data:image\//.test(me))) me = "worker-male";
+  var custom = get(CUSTOM_KEY, []);
+
+  function paintMe() {
+    qa(".js-me").forEach(function (el) { A.render(el, me); });
+    qa(".js-me-dot").forEach(function (el) { A.render(el, me); if (!el.querySelector(".k-dot")) { var d = document.createElement("i"); d.className = "k-dot k-dot--on"; el.appendChild(d); } });
+    qa(".k-avcard").forEach(function (c) {
+      var on = JSON.stringify(c.kitValue) === JSON.stringify(me);
+      c.classList.toggle("is-on", on);
+      c.querySelector(".js-slot").innerHTML = on ? '<span class="k-equipped">ON PROFILE</span>' : '<button class="k-btn k-btn--sm k-btn--block" type="button">Pick</button>';
+    });
+  }
+  function setMe(v, label) { me = v; put(ME_KEY, v); paintMe(); K.toast((label || "New look") + " is on your profile"); }
+
+  /* picker grid */
+  var grid = document.querySelector(".js-av-grid");
+  function card(name, value) {
+    var c = document.createElement("div");
+    c.className = "k-card k-avcard"; c.kitValue = value;
+    c.innerHTML = '<div class="k-pic"></div><div class="k-card-title"></div><div class="js-slot"></div>';
+    A.render(c.querySelector(".k-pic"), value);
+    c.querySelector(".k-card-title").textContent = name;
+    c.addEventListener("click", function (e) { if (e.target.closest("button")) setMe(value, name); });
+    return c;
+  }
+  function buildGrid() {
+    grid.replaceChildren();
+    A.list.forEach(function (a) { grid.appendChild(card(a[1], a[0])); });
+    custom.forEach(function (v, i) { grid.appendChild(card("Your photo " + (i + 1), v)); });
+    document.querySelector(".js-av-count").textContent = grid.children.length + " AVATARS";
+    paintMe();
+  }
+  custom = custom.filter(function (v) { return typeof v === "string" && /^data:image\//.test(v); });
+  function addCustom(v) { custom.unshift(v); custom = custom.slice(0, 4); put(CUSTOM_KEY, custom); buildGrid(); }
+  document.querySelector(".js-av-search").addEventListener("input", function (e) {
+    var q = e.target.value.toLowerCase();
+    qa(".k-avcard", grid).forEach(function (c) { c.hidden = c.textContent.toLowerCase().indexOf(q) < 0; });
+  });
+  document.querySelector(".js-random").onclick = function () { var v = A.random(me); setMe(v, A.presets[v]); };
+  document.querySelector(".js-upload").onchange = function (e) {
+    var f = e.target.files[0]; e.target.value = "";
+    A.fromFile(f).then(function (url) { addCustom(url); setMe(url, "Your picture"); }, function (err) { K.toast(err.message, { kind: "err" }); });
+  };
+
+  buildGrid();
+
+  /* name */
+  document.querySelector(".js-name").addEventListener("input", function (e) { var n = e.target.value.trim() || "you"; qa(".js-me-name").forEach(function (el) { el.textContent = n; }); });
+
+  /* chat: send, reply, edit, delete */
+  var chat = document.querySelector(".js-chat"), composer = document.querySelector(".js-composer"), replyTo = null;
+  function msgText(m) { return m.querySelector(".k-msg-text").textContent; }
+  function act(kind, m) {
+    if (!m) return;
+    if (kind === "reply") { replyTo = m.querySelector(".k-msg-author").textContent + ": " + msgText(m); composer.t.placeholder = "replying to " + m.querySelector(".k-msg-author").textContent; composer.t.focus(); }
+    if (kind === "copy") { if (navigator.clipboard) navigator.clipboard.writeText(msgText(m)).catch(function () {}); K.toast("Copied"); }
+    if (kind === "edit") {
+      var p = m.querySelector(".k-msg-text"), inp = document.createElement("input");
+      inp.className = "k-input"; inp.value = p.textContent; inp.style.width = "100%"; p.replaceWith(inp); inp.focus();
+      function done(keep) { p.textContent = keep && inp.value.trim() ? inp.value.trim() : p.textContent; inp.replaceWith(p); }
+      inp.onkeydown = function (e) { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
+      inp.onblur = function () { if (inp.isConnected) done(true); };
+    }
+    if (kind === "delete") K.confirm({ title: "Delete message", text: "Delete \"" + msgText(m) + "\"? This can't be undone.", ok: "Delete", danger: true })
+      .then(function (yes) { if (yes) { m.remove(); K.toast("Message deleted"); } });
+  }
+  chat.addEventListener("click", function (e) { var b = e.target.closest("[data-act]"); if (b) act(b.dataset.act, b.closest(".k-msg")); });
+  document.getElementById("msg-menu").addEventListener("k:menu", function (e) { act(e.detail.value, this.kitTarget && this.kitTarget.closest(".k-msg")); if (!(this.kitTarget && this.kitTarget.closest(".k-msg"))) K.toast("Picked: " + e.detail.value); });
+  composer.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var t = composer.t.value.trim(); if (!t) return;
+    var tpl = chat.querySelector("article.k-msg:last-of-type") || chat.querySelector("article.k-msg");
+    var m = tpl.cloneNode(true);
+    A.render(m.querySelector(".k-avatar"), me); m.querySelector(".k-avatar").classList.add("js-me");
+    m.querySelector(".k-msg-author").textContent = qa(".js-me-name")[0].textContent;
+    m.querySelector(".k-msg-time").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    m.querySelector(".k-msg-text").textContent = t;
+    var r = m.querySelector(".k-msg-reply"); if (r) r.remove();
+    if (replyTo) { r = document.createElement("div"); r.className = "k-msg-reply"; r.textContent = "↳ " + replyTo; m.querySelector(".k-msg-main").prepend(r); }
+    chat.appendChild(m); composer.t.value = ""; replyTo = null; composer.t.placeholder = "message #general";
+    m.scrollIntoView({ block: "nearest" });
+  });
+
+  /* voice */
+  document.querySelector(".js-leave").onclick = function () {
+    K.confirm({ title: "Leave voice", text: "Leave Squad?", ok: "Leave", danger: true }).then(function (y) { if (y) K.toast("Left Squad (demo)"); });
+  };
+  qa(".k-voicebar [data-k-press]").forEach(function (b) { b.addEventListener("k:change", function (e) { K.toast(b.getAttribute("aria-label") + (e.detail.value ? ": on" : ": off")); }); });
+
+  /* other demo hooks */
+  document.querySelector(".js-confirm").onclick = function () {
+    K.confirm({ title: "Delete channel", text: "Delete #lost-and-found and everything in it?", ok: "Delete", danger: true })
+      .then(function (y) { K.toast(y ? "Deleted (demo)" : "Kept it", { kind: y ? "warn" : "" }); });
+  };
+  document.getElementById("user-menu").addEventListener("k:menu", function (e) {
+    var v = e.detail.value;
+    if (v === "avatars" || v === "parts") document.getElementById("tab-" + v).click();
+    if (v === "theme") { var p = document.getElementById("theme-panel"); p.hidden = false; p.querySelector("[data-k-theme]").focus(); }
+    if (v === "signout") K.toast("Signed out (demo)");
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "t" && !e.ctrlKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { var p = document.getElementById("theme-panel"); p.hidden = !p.hidden; }
+  });
+
+  /* tabs <-> #hash so a view can be linked */
+  function fromHash() { var t = document.getElementById("tab-" + location.hash.slice(1)); if (t) t.click(); }
+  document.querySelector(".k-menubar [data-k-tabs]").addEventListener("k:tab", function (e) { var id = e.detail.id.replace("view-", ""); if (location.hash.slice(1) !== id) history.replaceState(null, "", "#" + id); });
+  addEventListener("hashchange", fromHash); fromHash();
+
+  /* someone different talks now and then */
+  var ppl = qa(".js-members .k-member");
+  setInterval(function () {
+    if (document.documentElement.dataset.motion === "off") return;
+    ppl.forEach(function (p, i) { p.classList.toggle("is-speaking", Math.random() < (i === 0 ? .6 : .25)); });
+  }, 1800);
+})();
+</script>
+</body>
+</html>

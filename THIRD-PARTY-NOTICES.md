@@ -21,6 +21,8 @@ the components below. Each keeps its own license; full texts ship with each pack
 | cffi | MIT-0 | https://github.com/python-cffi/cffi |
 | pycparser | BSD-3-Clause | https://github.com/eliben/pycparser |
 | PyInstaller bootloader | GPL-2.0 with the bootloader exception (allows bundling into programs under any license) | https://pyinstaller.org |
+| Share Tech Mono font (web UI kit, `disnuts/web/kit/fonts/`) | SIL OFL-1.1 (text in `OFL.txt` next to the font) | https://github.com/google/fonts/tree/main/ofl/sharetechmono |
+| Avatar portraits (web UI kit, `disnuts/web/kit/avatars/`) | CC0-1.0. Characters: Quaternius (CC0), rendered for Disnuts | https://quaternius.com |
 
 Build and test tools that are not shipped: pytest, pytest-aiohttp, PyInstaller (the
 build tool itself).
