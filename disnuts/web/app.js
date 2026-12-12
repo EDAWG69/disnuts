@@ -1300,7 +1300,7 @@ var DEFAULTS = {
   inputMode: "vad", vadLevel: 0.04, pttRelease: 200,
   echoCancellation: true, noiseSuppression: true, autoGainControl: true,
   master: 1, outVolume: 1, volumes: {}, mutes: {},
-  sounds: { pack: "clean", volume: 0.5, events: {} },
+  sounds: { pack: "recorded", volume: 0.5, events: {}, rec: 1 },
   keybinds: {},
   adv: { opusBitrate: 48, stereo: false, fec: true, dtx: true, ptime: 20, vadHold: 350, vadRelease: 180,
          shareRes: "1080", shareFps: 30, shareBitrate: 8000, codec: "auto", contentHint: "motion",
@@ -1351,10 +1351,10 @@ function saveSettings() {
 }
 function loadSettings() {
   var local = null; try { local = JSON.parse(localStorage.getItem(settingsKey()) || "null"); } catch (_) {}
-  if (local) S = mergeSettings(DEFAULTS, Lean.migrate(local));
+  if (local) S = mergeSettings(DEFAULTS, SfxRules.migrate(Lean.migrate(local)));
   applySettings();
   return api("GET", "/api/settings").then(function (j) {
-    if (j.settings) { var old = (j.settings.v || 1) < 2; S = mergeSettings(DEFAULTS, Lean.migrate(j.settings)); if (old) saveSettings(); try { localStorage.setItem(settingsKey(), JSON.stringify(S)); } catch (_) {} settingsSynced = true; }
+    if (j.settings) { var old = (j.settings.v || 1) < 2 || !(j.settings.sounds && j.settings.sounds.rec); S = mergeSettings(DEFAULTS, SfxRules.migrate(Lean.migrate(j.settings))); if (old) saveSettings(); try { localStorage.setItem(settingsKey(), JSON.stringify(S)); } catch (_) {} settingsSynced = true; }
     else saveSettings();   // first time on this server: upload what we have
     applySettings();
   }).catch(function (e) { dbg("settings: using the local copy (" + e.message + ")"); });
@@ -1506,8 +1506,41 @@ function renderShortcuts() {
   $("shortcutsKv").innerHTML = h;
 }
 
-/* ================================================================ SOUNDS: synthesized in code (Web Audio), no audio files */
+/* ================================================================ SOUNDS
+   Default pack "recorded": short CC0 recordings (switches, relays, radio squelch) in kit/sfx/*.webm, about
+   60 KB in all. Nothing loads at startup: the first sound fetches and decodes the pack once, then the decoded
+   buffers are reused. The classic packs ("clean", "hotlunch") are synthesized in code; they also stand in
+   for any recorded file that can't be fetched or decoded. Credits: kit/sfx/CREDITS.md. */
+/* SFX:BEGIN  Pure rules for the sound packs (no DOM; tests/test_sfx.py runs this block in node). */
+var SfxRules = (function () {
+  var RECORDED = "recorded", FALLBACK = "clean", VER = 1;
+  var CLASSIC = { clean: 1, hotlunch: 1 };
+  // What plays for one event: "file" (a recording), "synth" (a classic pack, or the stand-in), or "" (nothing).
+  // o = { pack, known, on, force, failed }
+  function route(o) {
+    if (!o.known || o.pack === "off") return "";
+    if (!o.force && !o.on) return "";
+    if (o.pack === RECORDED) return o.failed ? "synth" : "file";
+    return CLASSIC[o.pack] ? "synth" : "";
+  }
+  function synthPack(pack) { return CLASSIC[pack] ? pack : FALLBACK; }
+  function gain(volume, master) { return Math.max(0, Math.min(1, (+volume || 0) * (+master || 0))); }
+  function url(ev) { return "/kit/sfx/" + ev + ".webm?v=" + VER; }
+  // Settings saved before the recorded pack existed: the old default ("clean") moves to it, once.
+  // A pack picked after that (classic included) stays picked.
+  function migrate(s) {
+    if (s && s.sounds && typeof s.sounds === "object" && !s.sounds.rec) {
+      if (s.sounds.pack === "clean" || s.sounds.pack === undefined) s.sounds.pack = RECORDED;
+      s.sounds.rec = 1;
+    }
+    return s;
+  }
+  return { route: route, synthPack: synthPack, gain: gain, url: url, migrate: migrate, RECORDED: RECORDED };
+})();
+/* SFX:END */
 var sfxCtx = null, noiseBuf = null;
+var sfxBufs = {}, sfxProm = {}, sfxFailed = {}, sfxPlayed = [], SFX_KNOWN = {};
+SFX_EVENTS.forEach(function (e) { SFX_KNOWN[e[0]] = true; });
 function sfxContext() {
   if (!sfxCtx) { sfxCtx = new AudioContext(); applySfxSink(); }
   if (sfxCtx.state === "suspended") sfxCtx.resume().catch(function () {});
@@ -1591,16 +1624,54 @@ var PACKS = {
 };
 function latch(p, dt, high) { p.n(dt, 0.016, { f: high ? 3800 : 2400, q: 2.2, gain: 0.3 }); p.t(dt, high ? 190 : 130, 0.05, { to: high ? 140 : 85, gain: 0.2 }); }
 function drip(p, dt, k) { p.t(dt, 650 * k, 0.09, { to: 1500 * k, glide: 0.045, gain: 0.16, a: 0.004 }); }
+function sfxOut(ctx) {
+  var out = ctx.createGain();
+  out.gain.value = SfxRules.gain(S.sounds.volume, S.master); out.connect(ctx.destination);
+  return out;
+}
+function sfxNote(ev, how) { sfxPlayed.push(ev + ":" + how); if (sfxPlayed.length > 40) sfxPlayed.shift(); }
+function sfxSynth(ctx, ev, name) {
+  var pack = PACKS[name]; if (!pack || !pack[ev]) return;
+  var out = sfxOut(ctx), t0 = ctx.currentTime + 0.01;
+  pack[ev]({ t: function (dt, f, d, o) { synthTone(ctx, out, t0 + dt, f, d, o); }, n: function (dt, d, o) { synthNoise(ctx, out, t0 + dt, d, o); } });
+  setTimeout(function () { out.disconnect(); }, 1500);
+  sfxNote(ev, "synth:" + name);
+}
+function sfxPlayBuf(ctx, ev) {
+  var out = sfxOut(ctx), src = ctx.createBufferSource();
+  src.buffer = sfxBufs[ev]; src.connect(out);
+  src.onended = function () { src.disconnect(); out.disconnect(); };
+  src.start(ctx.currentTime + 0.005);
+  sfxNote(ev, "file");
+}
+function sfxLoadPack(ctx) {   // once: fetch + decode every recording (small), keep the buffers
+  if (sfxProm.join) return;
+  SFX_EVENTS.forEach(function (e) {
+    var ev = e[0];
+    sfxProm[ev] = fetch(SfxRules.url(ev)).then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); })
+      .then(function (b) { return ctx.decodeAudioData(b); })
+      .then(function (buf) { sfxBufs[ev] = buf; },
+            function (er) { sfxFailed[ev] = true; dbg("sound " + ev + ": recording unavailable, playing the classic one (" + ((er && er.message) || er) + ")"); });
+  });
+}
 function sfx(ev, force) {
-  var s = S.sounds, pack = PACKS[s.pack];
-  if (!pack || (!force && !s.events[ev]) || !pack[ev]) return;
+  var s = S.sounds;
+  var how = SfxRules.route({ pack: s.pack, known: !!SFX_KNOWN[ev], on: !!s.events[ev], force: !!force, failed: !!sfxFailed[ev] });
+  if (!how) return;
   try {
-    var ctx = sfxContext(), out = ctx.createGain(), t0 = ctx.currentTime + 0.01;
-    out.gain.value = Math.max(0, Math.min(1, s.volume * S.master)); out.connect(ctx.destination);
-    pack[ev]({ t: function (dt, f, d, o) { synthTone(ctx, out, t0 + dt, f, d, o); }, n: function (dt, d, o) { synthNoise(ctx, out, t0 + dt, d, o); } });
-    setTimeout(function () { out.disconnect(); }, 1500);
+    var ctx = sfxContext();
+    if (how === "synth") return sfxSynth(ctx, ev, SfxRules.synthPack(s.pack));
+    if (sfxBufs[ev]) return sfxPlayBuf(ctx, ev);
+    sfxLoadPack(ctx);
+    var asked = Date.now();
+    sfxProm[ev].then(function () {
+      if (Date.now() - asked > 1000) return;   // too late to still mean something
+      if (sfxBufs[ev]) sfxPlayBuf(ctx, ev); else sfxSynth(ctx, ev, SfxRules.synthPack(s.pack));
+    });
   } catch (e) { dbg("sound failed: " + e.message); }
 }
+window.__disnutsSfx = { play: function (ev) { sfx(ev); }, played: sfxPlayed, failed: sfxFailed, loaded: function () { return Object.keys(sfxBufs).length; },
+                        gain: function () { return SfxRules.gain(S.sounds.volume, S.master); } };
 
 /* ================================================================ BACKGROUND MODE
    Disnuts runs next to games. While the game has focus (or Disnuts is minimised) the app keeps only
@@ -2717,7 +2788,8 @@ function secVoice() {
 
 function secSounds() {
   var h = "<h2>Sounds</h2>";
-  h += sRow("Sound pack", cSel("sounds.pack", [["clean", "Clean (soft chimes)"], ["hotlunch", "Hot Lunch (latch, hinge, drip, dryer)"], ["off", "Off"]]), "All sounds are made in code; nothing is downloaded.", "sounds.pack");
+  h += sRow("Sound pack", cSel("sounds.pack", [["recorded", "Recorded (switches, relays, radio)"], ["clean", "Classic sounds: Clean (soft chimes)"], ["hotlunch", "Classic sounds: Hot Lunch (latch, hinge, drip)"], ["off", "Off"]]),
+    "Recorded plays real switch, relay and radio recordings. Classic sounds are the earlier set, made in code.", "sounds.pack");
   h += sRow("Effects volume", cRng("sounds.volume", 0, 1, 0.05), "Also in Voice & Audio, under Volume.", "sounds.volume");
   h += '<h3>Events</h3><div class="evlist">';
   SFX_EVENTS.forEach(function (ev) {

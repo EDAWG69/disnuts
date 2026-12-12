@@ -524,7 +524,7 @@ class WebFiles:
 # The UI's own files (HUD stylesheet and script, fonts, portraits, the backdrop still, icons), served from web/kit/.
 KIT_TYPES = {".css": "text/css", ".js": "text/javascript", ".ttf": "font/ttf", ".woff2": "font/woff2",
              ".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".svg": "image/svg+xml",
-             ".txt": "text/plain"}
+             ".txt": "text/plain", ".webm": "audio/webm"}
 KIT_REL_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]*(/[A-Za-z0-9_][A-Za-z0-9_.\-]*){0,4}$")
 KIT_MAX = 4 * 1024 * 1024
 

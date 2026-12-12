@@ -24,6 +24,7 @@ async def cli(aiohttp_client, tmp_path):
     ("/kit/backdrop.webp", "image/webp"),
     ("/kit/disnuts-icon.svg", "image/svg+xml"),
     ("/kit/avatars/mixamo-ch01.jpg", "image/jpeg"),
+    ("/kit/sfx/join.webm", "audio/webm"),
 ])
 async def test_kit_types(cli, path, ctype):
     r = await cli.get(path)
