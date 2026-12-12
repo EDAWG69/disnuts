@@ -6,7 +6,8 @@ Starts a throwaway server (temp DISNUTS_HOME, free port), then two browsers:
 sign up, log out / log in, chat both ways, clip upload + inline video, voice call
 between the two (fake mic), screen share, settings (devices, push to talk, keybinds, sounds,
 stats, saved on the server), a blocked mic that is granted later, reconnecting after a server
-restart (voice rejoins by itself), the web hotfix "reload" prompt, the Hot Lunch theme,
+restart (voice rejoins by itself, reconnecting -> server down banner), the web hotfix "reload" prompt, the HUD look
+and Settings > Display > Classic look, the people card (their volume, mute for me), the Volume block, Leave your mark,
 a synced stall-wall carving, the old-link "set a password" flow, the login rate limit,
 log out of all devices, and a phone-sized layout.
 """
@@ -130,7 +131,9 @@ def main():
 
             step("sign up alice (first user = host) and bob")
             signup(pa, "alice"); signup(pb, "bob")
-            expect(pa.locator("#hostBtn")).to_be_visible(); expect(pb.locator("#hostBtn")).to_be_hidden()
+            pa.click("#srvMenuBtn"); expect(pa.locator("#hostBtn")).to_be_visible(); pa.keyboard.press("Escape")
+            expect(pa.locator("#srvMenu")).to_be_hidden(); expect(pb.locator("#hostBtn")).to_be_hidden()
+            expect(pa.locator("#meAv.pic")).to_be_visible()        # a Mixamo portrait by default
             pa.screenshot(path=str(shots / "01-after-signup.png"))
 
             step("log out and back in with name + password")
@@ -254,6 +257,13 @@ def main():
                 step("  output device applied to every voice (setSinkId)")
             else:
                 step("  (this browser has one output device: output picker not exercised)")
+            step("settings: the Volume block (Master x Voice) drives what you hear")
+            expect(pa.locator("#volBlock")).to_contain_text("Master"); expect(pa.locator("#volBlock")).to_contain_text("Voice (your friends)")
+            expect(pa.locator("#volBlock")).to_contain_text("Effects")
+            pa.locator("#volBlock input[data-s=master]").fill("0.5")
+            wait_js(pa, "window.__disnuts.settings.master === 0.5 && window.__disnuts.volumes.length > 0 && window.__disnuts.volumes.every(v => Math.abs(v - 0.5) < 0.01)", 8000)
+            pa.locator("#volBlock input[data-s=master]").fill("1")
+            wait_js(pa, "window.__disnuts.volumes.every(v => Math.abs(v - 1) < 0.01)", 8000)
             pa.click("#micTestBtn"); wait_js(pa, "parseFloat(document.getElementById('meterBar').style.width) > 0", 8000)
             pa.click("#micTestBtn")
             pa.screenshot(path=str(shots / "40-settings-voice.png"))
@@ -334,6 +344,8 @@ def main():
             pe.click("[data-voice=squad]")
             expect(pe.locator("#micWarn")).to_contain_text("NO MIC", timeout=10000)
             expect(pe.locator("#micPill")).to_be_visible()
+            expect(pe.locator("#micPickBtn")).to_be_visible()                 # the mic card: Fix + Pick a mic
+            expect(pe.locator("#hudVuT")).to_have_text("MIC BLOCKED", timeout=5000)
             st = pe.evaluate("window.__disnuts.micState"); assert st == "blocked", st
             wait_js(pe, "window.__disnuts.connected === 2", 20000)      # listening works without a mic
             pe.screenshot(path=str(shots / "44-no-mic.png"))
@@ -351,13 +363,18 @@ def main():
             step("server restart: chat and voice reconnect by themselves")
             srv.terminate(); srv.wait(10)
             expect(pa.locator("#netBar")).to_be_visible(timeout=10000)
+            expect(pa.locator("#netTry")).to_be_visible(); expect(pa.locator("#input")).to_be_disabled()
             wait_js(pa, "window.__disnuts.voiceState === 'reconnecting'", 15000)
             pa.screenshot(path=str(shots / "46-reconnecting.png"))
+            step("  still down after ~15 s: the banner turns to Server down with a countdown")
+            wait_js(pa, "document.getElementById('netBar').classList.contains('down')", 30000)
+            expect(pa.locator("#netBarT")).to_contain_text("Server down")
+            pa.screenshot(path=str(shots / "46b-server-down.png"))
             srv = start_server(); wait_up()
             for pg in (pa, pb):
                 wait_js(pg, "window.__disnuts.chatSocket === 1 && window.__disnuts.voiceState === 'connected'", 45000)
                 wait_js(pg, "window.__disnuts.connected === 1", 30000)
-            expect(pa.locator("#netBar")).to_be_hidden()
+            expect(pa.locator("#netBar")).to_be_hidden(); expect(pa.locator("#input")).to_be_enabled()
             pa.fill("#input", "back after the restart"); pa.press("#input", "Enter")
             expect(pb.locator("#msgs")).to_contain_text("back after the restart", timeout=10000)
 
@@ -370,15 +387,38 @@ def main():
             wait_js(pa, "window.__disnuts.inVoice && window.__disnuts.connected === 1", 30000)
             assert "/* hotfix */" in pa.evaluate("fetch('/app.css').then(r => r.text())")
 
-            step("Hot Lunch theme renders (only theme in this build)")
-            assert pa.evaluate("document.documentElement.dataset.theme") == "hotlunch"
+            step("the HUD look by default; Settings > Display > Classic look brings back Hot Lunch (and back again)")
+            assert pa.evaluate("document.documentElement.dataset.theme") == "hud"
+            expect(pa.locator("#hudVu")).to_be_visible(); expect(pa.locator(".rail .graffiti")).to_be_hidden()
+            assert pa.evaluate("getComputedStyle(document.body).fontFamily").startswith('"Share Tech Mono"')
+            pa.click("#gearBtn"); pa.click("#setNav [data-sec=display]"); pa.click("#lookSeg [data-look=classic]")
+            expect(pa.locator("#app")).to_be_visible(timeout=10000)
+            wait_js(pa, "document.documentElement.dataset.theme === 'hotlunch'", 10000)
             expect(pa.locator(".theme-pick")).to_contain_text("Hot Lunch")
-            expect(pa.locator(".rail .graffiti")).to_be_visible()
-            expect(pa.locator(".side .doodle")).to_be_visible()
+            expect(pa.locator(".rail .graffiti")).to_be_visible(); expect(pa.locator("#hostBtn")).to_be_visible()
+            wait_js(pa, "window.__disnuts.inVoice && window.__disnuts.connected === 1", 30000)
             pa.screenshot(path=str(shots / "10-hot-lunch.png"))
+            pa.click("#gearBtn"); pa.click("#setNav [data-sec=display]"); pa.click("#lookSeg [data-look=hud]")
+            expect(pa.locator("#app")).to_be_visible(timeout=10000)
+            wait_js(pa, "document.documentElement.dataset.theme === 'hud' && window.__disnuts.inVoice && window.__disnuts.connected === 1", 30000)
 
-            step("carve the stall wall; the other person sees it")
+            step("people card: their volume and mute for me, only for you")
+            pa.click("#memList [data-card=bob]")
+            expect(pa.locator("#pmenu.pcard")).to_be_visible(); expect(pa.locator("#pmenu")).to_contain_text("Their volume")
+            pa.locator("#pmenu [data-pmv=bob]").fill("0.4")
+            wait_js(pa, "window.__disnuts.settings.volumes.bob === 0.4 && window.__disnuts.volumes.every(v => Math.abs(v - 0.4) < 0.01)", 8000)
+            pa.locator("#pmenu [data-pmm=bob]").check(force=True)
+            wait_js(pa, "window.__disnuts.settings.mutes.bob === true", 5000)
+            pa.screenshot(path=str(shots / "11-people-card.png"))
+            pa.locator("#pmenu [data-pmm=bob]").uncheck(force=True); pa.locator("#pmenu [data-pmv=bob]").fill("1")
+            wait_js(pa, "!window.__disnuts.settings.mutes.bob && window.__disnuts.settings.volumes.bob === 1", 5000)
+            pa.keyboard.press("Escape"); expect(pa.locator("#pmenu")).to_be_hidden()
+
+            step("Leave your mark: the tool pop-up, a mark on the wall; the other person sees it")
+            expect(pa.locator("#carveTg")).to_contain_text("Leave your mark")
             pa.click("#carveTg")
+            expect(pa.locator("#wallbar")).to_be_visible(); expect(pa.locator("#wallbar")).to_contain_text("Pocket knife")
+            expect(pa.locator("#wallbar")).to_contain_text("Sharpie")
             box = pa.locator("#msgs").bounding_box()
             x, y = box["x"] + 4, box["y"] + 40
             pa.mouse.move(x, y); pa.mouse.down(); pa.mouse.move(x + 2, y + 80, steps=8); pa.mouse.up()
@@ -387,8 +427,8 @@ def main():
             pa.screenshot(path=str(shots / "20-carved.png"))
             pb.screenshot(path=str(shots / "21-carved-other.png"))
 
-            step("host tools: invite + reset password")
-            pa.click("#hostBtn")
+            step("host tools (server menu): invite + reset password")
+            pa.click("#srvMenuBtn"); pa.click("#hostBtn")
             expect(pa.locator(".urow")).to_have_count(3)   # alice, bob, carol
             pa.once("dialog", lambda d: d.accept())
             pa.click("[data-reset=bob]")

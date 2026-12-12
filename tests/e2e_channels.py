@@ -32,6 +32,16 @@ PNG_1PX = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000
                         "1b6c0000000049454e44ae426082")
 
 
+
+def wait_js(pg, expr, timeout=10000):
+    """Poll a JS expression (wait_for_function uses eval, which the app's CSP blocks)."""
+    end = time.time() + timeout / 1000
+    while time.time() < end:
+        if pg.evaluate("() => " + expr):
+            return
+        pg.wait_for_timeout(150)
+    raise TimeoutError(expr)
+
 def free_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 
@@ -154,14 +164,18 @@ def main():
             expect(pa.locator("#svRm")).to_be_visible(timeout=5000)
             pa.click("#svGo")
             expect(pb.locator("#srvName")).to_have_text("Lunch Room", timeout=5000)
-            expect(pb.locator("#srvs .svicon.on img")).to_be_visible(timeout=5000)
+            expect(pb.locator("#srvs .svicon.on img")).to_be_attached(timeout=5000)
+            # one server: the strip stays hidden and the HUD header shows the server's icon instead
+            wait_js(pb, "(() => { const a = document.querySelector('#srvs .svicon.on img'), b = document.querySelector('#glyph img');"
+                        " return !!(a && b && a.getAttribute('src') === b.getAttribute('src')); })()", 5000)
+            expect(pb.locator("#glyph img")).to_be_visible()
 
             step("server list: + opens Join / Host your own")
-            pb.click("#svAdd")
+            pb.click("#srvMenuBtn"); pb.click("#srvMenu [data-joinsrv]")
             pb.click("#asHost")
             expect(pb.locator("#dlgBody")).to_contain_text("UDP 51820")
             pb.keyboard.press("Escape")
-            pb.click("#svAdd"); pb.click("#asJoin")
+            pb.click("#srvMenuBtn"); pb.click("#srvMenu [data-joinsrv]"); pb.click("#asJoin")
             pb.fill("#jsForm [name=inv]", "ABCD-EFGH-JKMN")
             expect(pb.locator("#jsAddrF")).to_be_visible()
             pb.screenshot(path=str(shots / "04-join.png"))

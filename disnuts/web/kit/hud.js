@@ -6,9 +6,9 @@
 (function () {
   "use strict";
   var html = document.documentElement;
-  if (html.getAttribute("data-theme") !== "hud") {
-    try { if (localStorage.getItem("disnuts-look") === "classic") return; } catch (_) { return; }
-  }
+  var classic = false;
+  try { classic = localStorage.getItem("disnuts-look") === "classic"; } catch (_) { /* storage off: HUD */ }
+  if (classic) { html.setAttribute("data-theme", "hotlunch"); return; }
   function $(id) { return document.getElementById(id); }
   var D = window.__disnuts || {};
   function mk(tag, cls, attrs) {
@@ -141,14 +141,19 @@
     for (var j = 0; j < 16; j++) { L[j].className = j < lv ? "on" : j === p ? "pk" : ""; }
     lastLv = lv; lastPk = p; vu.setAttribute("aria-valuenow", String(lv));
   }
+  function status() {   // the meter's words; true when the LEDs should move
+    if (!D.inVoice) { setMode("out", "NOT IN VOICE"); return false; }
+    var st = D.micState;
+    if (st === "blocked") { setMode("blocked", "MIC BLOCKED"); return false; }
+    if (st === "nodevice") { setMode("blocked", "NO MIC FOUND"); return false; }
+    if (st !== "ok") { setMode("wait", st === "asking" ? "WAITING FOR MIC" : "NO MIC"); return false; }
+    if (!D.micOn || D.deaf) { setMode("muted", "MUTED"); return false; }
+    setMode("live", "");
+    return true;
+  }
   function vuTick() {
     if (!D.inVoice || D.background) { stopVu(); return; }
-    var st = D.micState;
-    if (st === "blocked") return setMode("blocked", "MIC BLOCKED");
-    if (st === "nodevice") return setMode("blocked", "NO MIC FOUND");
-    if (st !== "ok") return setMode("wait", st === "asking" ? "WAITING FOR MIC" : "NO MIC");
-    if (!D.micOn || D.deaf) return setMode("muted", "MUTED");
-    setMode("live", "");
+    if (!status()) return;
     var lvl = D.micLevel || 0, db = 20 * Math.log10(Math.max(lvl, 1e-6));
     var lv = Math.max(0, Math.min(16, Math.round((db + 60) / 60 * 16)));
     var now = performance.now();
@@ -158,12 +163,15 @@
   function startVu() { if (!vuTimer) vuTimer = setInterval(vuTick, 50); }
   function stopVu() { clearInterval(vuTimer); vuTimer = 0; if (!D.inVoice) setMode("out", "NOT IN VOICE"); }
   function everySecond() {
-    syncCard();
+    syncCard(); status();
     if (D.inVoice && !D.background) startVu(); else stopVu();
   }
   setMode("out", "NOT IN VOICE");
   if (typeof D.fgEvery === "function") D.fgEvery(1000, everySecond);
   // react at once to join / leave / mute instead of waiting for the next second
   ["muteBtn", "deafBtn", "leaveBtn"].forEach(function (id) { $(id).addEventListener("click", function () { setTimeout(everySecond, 0); }); });
-  new MutationObserver(function () { setTimeout(everySecond, 0); }).observe(dock, { attributes: true, attributeFilter: ["hidden"] });
+  var kick = function () { setTimeout(everySecond, 0); };
+  new MutationObserver(kick).observe(dock, { attributes: true, attributeFilter: ["hidden"] });
+  new MutationObserver(kick).observe($("micWarn"), { attributes: true, childList: true, subtree: true, characterData: true });
+  new MutationObserver(kick).observe($("muteBtn"), { attributes: true, attributeFilter: ["class"] });
 })();

@@ -411,3 +411,9 @@
   [data-theme="hud"] .rail { top: 44px; background: #120c05; }
   [data-theme="hud"] .srvs { top: 44px; }
 }
+
+/* the stall walls (Leave your mark) draw on the empty panel areas in this look too */
+[data-theme="hud"] #wallCanvas { display: block; }
+[data-theme="hud"].carving #wallCanvas { pointer-events: auto; cursor: crosshair; touch-action: none; }
+[data-theme="hud"].carving .wallbar, [data-theme="hud"].carving #carveTg { z-index: 47; position: relative; }
+[data-theme="hud"].carving .wallbar { position: fixed; }

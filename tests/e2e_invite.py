@@ -154,12 +154,12 @@ def main():
             carol.click("#signupForm .go")
             expect(carol.locator("#app")).to_be_visible(timeout=10000)
             expect(carol.locator("#meAv.pic")).to_be_visible(timeout=5000)
-            expect(carol.locator("#memList .av.pic")).to_have_count(1, timeout=5000)
+            expect(carol.locator("#memList .av.pic[style*='/api/avatars/']")).to_have_count(1, timeout=5000)   # her photo; everyone else has a portrait
             carol.screenshot(path=str(shots / "04-friend-in.png"))
 
             step("bob gets the notice; avatars show for everyone")
             expect(bob.locator("#toast")).to_contain_text("carol joined with your invite", timeout=8000)
-            expect(bob.locator("#memList .av.pic")).to_have_count(1, timeout=8000)
+            expect(bob.locator("#memList .av.pic[style*='/api/avatars/']")).to_have_count(1, timeout=8000)
 
             step("host: People shows who invited whom, slots, settings; Settings > Account picture")
             host.keyboard.press("Control+Comma"); host.click("#setNav [data-sec=host]")
