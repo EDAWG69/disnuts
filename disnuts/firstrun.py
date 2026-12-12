@@ -17,13 +17,17 @@ import time
 from pathlib import Path
 
 from .invitecode import InviteError, decode, read_clipboard, save_profile
+from .joinparse import JoinError, profile_from_text
 
-GENERIC = "That doesn't look like a whole Disnuts invite. Copy the full link your friend sent you and paste it here."
+GENERIC = ("That doesn't look like a whole Disnuts invite. Copy the full link your friend sent you and paste "
+           "it here.")
 
 
 def friendly(e: InviteError) -> str:
     msg = str(e)
-    return msg if msg.startswith("This invite has expired") else GENERIC
+    if isinstance(e, JoinError) or msg.startswith("This invite has expired"):
+        return msg
+    return GENERIC
 
 
 def clipboard_profile(clipboard=None, now: float | None = None) -> dict | None:
@@ -55,7 +59,7 @@ button:disabled{opacity:.6;cursor:default}
 .err{color:#ff8a7a;min-height:1.4em;margin-top:10px}
 </style></head><body><div class="box">
 <div class="brand">DIS<b>/</b>NUTS</div>
-<label for="t">Paste the invite link your friend sent you</label>
+<label for="t">Paste the invite your friend sent you (the link, or the server address and short invite)</label>
 <textarea id="t" autofocus spellcheck="false" placeholder="https://edawg69.github.io/disnuts/join#..."></textarea>
 <button id="go">Continue</button>
 <div class="err" id="e"></div></div>
@@ -64,8 +68,9 @@ var t=document.getElementById("t"),go=document.getElementById("go"),e=document.g
 function send(){var v=t.value.trim();if(!v)return;go.disabled=true;e.textContent="";
 fetch("use",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:v})})
 .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||"That didn't work.");return j;});})
-.then(function(j){document.querySelector(".box").innerHTML='<div class="brand">DIS<b>/</b>NUTS</div><p>Welcome, '+
-String(j.name).replace(/[&<>"']/g,"")+'! Starting Disnuts\\u2026</p>';setTimeout(function(){window.close();},600);})
+.then(function(j){var esc=function(v){return String(v||"").replace(/[&<>"']/g,function(c){return "&#"+c.charCodeAt(0)+";";});};
+document.querySelector(".box").innerHTML='<div class="brand">DIS<b>/</b>NUTS</div><p>Welcome'+(j.name?', '+esc(j.name):'')+
+'! Starting Disnuts\\u2026</p>'+(j.note?'<p>'+esc(j.note)+'</p>':'');setTimeout(function(){window.close();},j.note?4000:600);})
 .catch(function(x){e.textContent=x.message;go.disabled=false;});}
 go.onclick=send;t.addEventListener("paste",function(){setTimeout(send,50);});
 t.addEventListener("keydown",function(k){if(k.key==="Enter"){k.preventDefault();send();}});
@@ -109,7 +114,7 @@ class PasteServer:
                     if not 0 < n <= 20000:
                         raise ValueError
                     text = str(json.loads(self.rfile.read(n)).get("text", ""))
-                    profile = decode(text, now() if now else None)
+                    profile = profile_from_text(text, now() if now else None)
                 except InviteError as e:
                     self._send(400, json.dumps({"error": friendly(e)}).encode(), "application/json")
                     return
@@ -119,7 +124,8 @@ class PasteServer:
                 save_profile(profile, path)
                 me.profile = profile
                 me.done.set()
-                self._send(200, json.dumps({"ok": True, "name": profile["name"]}).encode(), "application/json")
+                self._send(200, json.dumps({"ok": True, "name": profile["name"], "note": profile.get("note")}).encode(),
+                           "application/json")
 
             def log_message(self, *a):
                 pass

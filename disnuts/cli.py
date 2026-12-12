@@ -33,7 +33,8 @@ def cmd_invite(args):
     print(f"Invite code: {code}")
     print(f"(single use, expires at {datetime.fromtimestamp(expires):%H:%M})")
     print()
-    print(f"Your friend opens {base}/ , picks 'Sign up', and enters the code, a name and a password.")
+    print(f"For the Disnuts app (paste this whole line into its first-start box):  {base} {code}")
+    print(f"In a browser instead: open {base}/ , pick 'Sign up', and enter the code, a name and a password.")
     print(f"(Command-line join instead: disnuts join {base} {code} --name <their-name>)")
 
 
@@ -575,14 +576,17 @@ def cmd_invite_device(args):
 
 def cmd_use_code(args):
     """Friend: save a pasted invite code (replacing any saved one) and connect."""
-    from .invitecode import InviteError, decode, first_run, save_profile
+    from .invitecode import InviteError, first_run, save_profile
+    from .joinparse import profile_from_text
     if args.code:
         try:
-            profile = decode(" ".join(args.code))
+            profile = profile_from_text(" ".join(args.code))
         except InviteError as e:
             raise SystemExit(str(e))
         where = save_profile(profile)
-        print(f"Invite code OK: you're {profile['name']}. Saved in {where.parent}.")
+        print(f"Invite OK{': you are ' + profile['name'] if profile.get('name') else ''}. Saved in {where.parent}.")
+        if profile.get("note"):
+            print(profile["note"])
     elif not first_run(ask=_ask_raw):
         return
     if args.no_connect or os.name != "nt":
@@ -870,7 +874,7 @@ def build_parser() -> argparse.ArgumentParser:
     wg_opts(sub.choices["invite"])
 
     s = sub.add_parser("use-code", help="(friend) paste an invite code from the host, save it and connect")
-    s.add_argument("code", nargs="*", help="the DN1-... code (omit to be asked for it)")
+    s.add_argument("code", nargs="*", help="the DN1-... code or link, or SERVER-ADDRESS CODE (omit to be asked)")
     s.add_argument("--no-connect", action="store_true", help="only check and save the code")
     s.set_defaults(func=cmd_use_code)
 

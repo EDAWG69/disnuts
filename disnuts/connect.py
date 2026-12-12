@@ -506,6 +506,10 @@ def connect(profile_path: str | None = None, no_browser: bool = False, wait_seco
     how = None
     if reachable(url):
         say("Already connected.")
+    elif not profile.get("wg"):
+        # a plain sign-up invite: no private-network key, so the server must be reachable as it is
+        return fail(f"Disnuts can't reach the server at {urlsplit(url).netloc}. Is it on, and is this PC "
+                    "where it can reach it (for example, the same home Wi-Fi)? Try again in a minute.")
     else:
         ok, how = _start_tunnel(profile, profile_path, wait_seconds)
         if not ok:

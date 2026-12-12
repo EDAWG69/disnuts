@@ -7,7 +7,7 @@ import urllib.request
 
 import pytest
 
-from disnuts import connect, firstrun, invitecode, wg
+from disnuts import connect, firstrun, invitecode, joinparse, wg
 
 SERVER_PRIV, SERVER_PUB = wg.gen_keypair()
 BANNED = ("code", "key", "vpn", "wireguard", "network", "admin")
@@ -36,7 +36,13 @@ def test_clipboard_profile():
 
 
 def test_friend_facing_messages_have_no_technical_words():
-    texts = [firstrun.GENERIC, firstrun.PAGE.split("<script>")[0].split("<body>")[1]]
+    texts = [firstrun.GENERIC, firstrun.PAGE.split("<script>")[0].split("<body>")[1],
+             joinparse.NOTHING, joinparse.CODE_ONLY, joinparse.ADDRESS_ONLY, joinparse.TRUST_NOTE]
+    def offline(url):
+        raise OSError("unreachable")
+    with pytest.raises(joinparse.JoinError) as e:
+        joinparse.direct_profile("https://10.0.0.1:7787", "ABCD-EFGH-JKMN", fetch=offline)
+    texts.append(firstrun.friendly(e.value))
     exp = invitecode.encode(_profile(**{"from": "bob"}), time.time() - 10)
     for bad in ("junk", "DN1-AAAA", exp, "DN2-xyz"):
         try:
@@ -76,14 +82,14 @@ def test_paste_server(tmp_path):
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(f"http://127.0.0.1:{port}/wrong/", timeout=5)
         assert _post(base + "use", {"text": "nope"})[0] == 400
-        assert _post(base + "use", {"text": "nope"})[1]["error"] == firstrun.GENERIC
+        assert _post(base + "use", {"text": "nope"})[1]["error"] == joinparse.NOTHING
         good = invitecode.encode(_profile(**{"from": "bob"}))
         assert _post(base + "use", {"text": good}, origin="https://evil.example")[0] == 404   # other pages: no
         assert _post(f"http://127.0.0.1:{port}/x/use", {"text": good})[0] == 404             # wrong key: no
         assert not srv.done.is_set()
         st, j = _post(base + "use", {"text": "Here you go: https://edawg69.github.io/disnuts/join#" + good},
                       origin=f"http://127.0.0.1:{port}")
-        assert st == 200 and j == {"ok": True, "name": "carol"} and srv.done.is_set()
+        assert st == 200 and j == {"ok": True, "name": "carol", "note": None} and srv.done.is_set()
         assert invitecode.load_saved_profile(tmp_path / "profile.json")["from"] == "bob"
     finally:
         srv.close()

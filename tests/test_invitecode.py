@@ -150,7 +150,7 @@ def test_first_run_retries_then_saves(profile, isolated):
     got = invitecode.first_run(ask=lambda _: next(answers), say=said.append, clipboard=lambda: "")
     assert got == profile and invitecode.load_saved_profile() == profile
     text = "\n".join(said)
-    assert "isn't an invite code" in text and "incomplete or mistyped" in text
+    assert "doesn't look like a Disnuts invite" in text and "incomplete or mistyped" in text
     assert good not in text                          # the code is never echoed back
 
 
@@ -191,7 +191,7 @@ def test_use_code_command(profile, isolated, capsys):
     cli.main(["use-code", good, "--no-connect"])
     assert invitecode.load_saved_profile() == profile
     assert good not in capsys.readouterr().out
-    with pytest.raises(SystemExit, match="isn't an invite code"):
+    with pytest.raises(SystemExit, match="doesn't look like a Disnuts invite"):
         cli.main(["use-code", "junk", "--no-connect"])
 
 

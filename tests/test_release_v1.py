@@ -204,3 +204,86 @@ AllowedIPs = 10.0.0.0/8
 def test_default_conf_path_on_linux_lives_with_the_data(monkeypatch):
     monkeypatch.delenv("DISNUTS_WG_CONF")
     assert wg.default_conf_path() == config.home() / "wireguard" / "disnuts.conf"
+
+
+# ---- CLIENT-01: the first-run box takes every invite a host can make --------------------------
+from disnuts import connect, firstrun, invitecode, joinparse  # noqa: E402
+
+
+def ca_pem(tmp_path):
+    from disnuts.tls import ensure_ca
+    ensure_ca(tmp_path / "tls")
+    return (tmp_path / "tls" / "ca.crt").read_bytes()
+
+
+@pytest.mark.parametrize("text,addr", [
+    ("https://10.0.0.1:7787 ABCD-EFGH-JKMN", "https://10.0.0.1:7787"),
+    ("Invite code: ABCD-EFGH-JKMN\n(single use, expires at 12:00)\n\nFor the Disnuts app (paste this whole line "
+     "into its first-start box):  https://10.9.8.1:7787 ABCD-EFGH-JKMN", "https://10.9.8.1:7787"),
+    ("disnuts join https://10.1.2.1:7790 abcd-efgh-jkmn --name <their-name>", "https://10.1.2.1:7790"),
+    ("10.1.2.1 ABCDEFGHJKMN", "https://10.1.2.1:7787"),
+    ("ABCD EFGH JKMN  192.168.1.20:7787", "https://192.168.1.20:7787"),
+])
+def test_plain_code_plus_address(text, addr):
+    assert joinparse.parse(text) == ("plain", addr, "ABCD-EFGH-JKMN")
+
+
+@pytest.mark.parametrize("text,msg", [
+    ("ABCD-EFGH-JKMN", joinparse.CODE_ONLY),
+    ("https://10.0.0.1:7787", joinparse.ADDRESS_ONLY),
+    ("hello there, strengthened", joinparse.NOTHING),
+    ("", joinparse.NOTHING),
+])
+def test_unparseable_invites_say_why(text, msg):
+    with pytest.raises(joinparse.JoinError) as e:
+        joinparse.parse(text)
+    assert str(e.value) == msg
+    assert firstrun.friendly(e.value) == msg
+
+
+def test_dn1_still_goes_through_decode():
+    from test_firstrun import _profile
+    code = invitecode.encode(_profile())
+    for text in (code, "here: " + invitecode.link_for(code), code[:40] + "\n" + code[40:]):
+        assert joinparse.profile_from_text(text)["name"] == "carol"
+
+
+def test_direct_profile_pins_the_servers_own_ca(tmp_path):
+    pem = ca_pem(tmp_path)
+    p = joinparse.profile_from_text("https://10.0.0.1:7787 ABCD-EFGH-JKMN", fetch=lambda url: pem)
+    assert p["ca_spki"] == wg.spki_sha256_b64(pem)
+    assert p["login"] == {"invite": "ABCD-EFGH-JKMN"} and "wg" not in p
+    assert connect.app_url(p) == "https://10.0.0.1:7787/#i=ABCD-EFGH-JKMN&n="
+    with pytest.raises(joinparse.JoinError, match="doesn't look like a Disnuts server"):
+        joinparse.direct_profile("https://10.0.0.1:7787", "ABCD-EFGH-JKMN", fetch=lambda url: b"<html>")
+
+
+def test_paste_box_accepts_address_and_code(tmp_path, monkeypatch):
+    import json
+    import urllib.request
+    pem = ca_pem(tmp_path)
+    monkeypatch.setattr(joinparse, "fetch_ca", lambda url, timeout=10: pem)
+    monkeypatch.setattr(joinparse.profile_from_text, "__defaults__", (None, lambda url: pem))
+    srv = firstrun.PasteServer(tmp_path / "profile.json")
+    try:
+        req = urllib.request.Request(srv.url + "use", data=json.dumps({"text": "10.0.0.1 ABCD-EFGH-JKMN"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            j = json.loads(r.read())
+        assert j["ok"] and j["note"] == joinparse.TRUST_NOTE
+        saved = invitecode.load_saved_profile(tmp_path / "profile.json")
+        assert saved["server_url"] == "https://10.0.0.1:7787" and saved["login"]["invite"] == "ABCD-EFGH-JKMN"
+    finally:
+        srv.close()
+
+
+def test_direct_profile_never_starts_a_tunnel(monkeypatch, tmp_path):
+    p = {"v": 1, "kind": "direct", "name": "", "server_url": "https://10.0.0.1:7787", "ca_spki": "x" * 44,
+         "login": {"invite": "ABCD-EFGH-JKMN"}}
+    monkeypatch.setattr(connect, "load_profile", lambda path=None: p)
+    monkeypatch.setattr(connect, "reachable", lambda url, timeout=1.5: False)
+    monkeypatch.setattr(connect, "_start_tunnel", lambda *a: pytest.fail("no tunnel for a direct invite"))
+    shown = []
+    monkeypatch.setattr(connect, "fail", lambda msg: shown.append(msg) or 1)
+    assert connect.connect() == 1
+    assert "can't reach the server at 10.0.0.1:7787" in shown[0]

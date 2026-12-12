@@ -251,8 +251,9 @@ def first_run(ask=input, say=print, clipboard=read_clipboard, path: Path | None 
     say("")
     say("=== Welcome to Disnuts ===")
     say("")
-    say("Paste the invite code the host sent you (right-click or Ctrl+V), then press Enter.")
-    say("It's one long line starting with DN1-. If it's already copied, just press Enter.")
+    say("Paste the invite the host sent you (right-click or Ctrl+V), then press Enter.")
+    say("That's the link or long DN1- code, or the server address plus a short code like ABCD-EFGH-JKMN.")
+    say("If it's already copied, just press Enter.")
     say("(Type 'menu' instead for the text menu, if you're hosting or joining another way.)")
     while True:
         say("")
@@ -271,10 +272,13 @@ def first_run(ask=input, say=print, clipboard=read_clipboard, path: Path | None 
                 say("Nothing pasted, and nothing is copied. Copy the code from your text, then try again.")
                 continue
         try:
-            profile = decode(text)
+            from .joinparse import profile_from_text
+            profile = profile_from_text(text)
         except InviteError as e:
             say(str(e))
             continue
         where = save_profile(profile, path)
-        say(f"Invite code OK: you're {profile['name']}. Saved for next time in {where.parent}.")
+        say(f"Invite OK{': you are ' + profile['name'] if profile.get('name') else ''}. Saved for next time in {where.parent}.")
+        if profile.get("note"):
+            say(profile["note"])
         return profile
