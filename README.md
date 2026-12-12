@@ -4,6 +4,25 @@ A private, self-hosted hangout for a few friends: voice chat, text channels, cli
 (any size) and screen sharing. One of you runs the server on a home PC; everyone else opens
 it in Chrome or Edge, or with `disnuts.exe` on Windows.
 
+## Invite links (one click for friends)
+
+Anyone on the server (if the host allows it) clicks **Invite**, types a friend's name and gets a
+link like `https://edawg69.github.io/disnuts/join#DN1-...`. The friend clicks it, clicks
+**Get Disnuts**, opens the download, and lands on a sign-up page with their name filled in:
+they pick a password and a picture, and they're in. A link works once and expires (48 hours by
+default); the inviter gets a notice when it's used.
+
+Host setup, once, on the host PC: open **Settings > People** and click **Add 5 invite slots**
+(or run `disnuts add-slots 5`). That registers a batch of private-network spots with one
+Windows admin prompt; each invite uses two. The People page shows who invited whom, open
+requests (if "Ask me first" is on), the invite limits and how many slots are left, and offers
+more when they run low. Removing someone blocks them at once; their old network spot is
+dropped the next time you approve an admin prompt there (**Clean up**).
+
+`DisnutsSetup.exe` installs Disnuts to Program Files with shortcuts and a small background
+service so friends don't see an admin prompt on each start (see [SECURITY.md](SECURITY.md)).
+The plain `disnuts.exe` still works on its own.
+
 ## v0.4: built-in private network (WireGuard, one text invite per friend)
 
 Friends download the same `disnuts.exe` from
@@ -180,8 +199,10 @@ Needs Python 3.13 (the version it's tested with) on Windows.
 python -m venv .venv
 .venv\Scripts\pip install -r requirements-dev.txt
 .venv\Scripts\python -m pytest -q
-powershell -ExecutionPolicy Bypass -File .\build.ps1     # makes dist\disnuts.exe
+powershell -ExecutionPolicy Bypass -File .\build.ps1     # makes dist\disnuts.exe and dist\DisnutsSetup.exe
 ```
+
+The installer step needs Inno Setup 6 (free): `winget install --id JRSoftware.InnoSetup --scope user`.
 
 On Debian you don't need to build anything: `deploy/install-debian.sh` runs from source.
 Every push is also built by GitHub Actions (`.github/workflows/build.yml`).

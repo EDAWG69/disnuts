@@ -14,7 +14,11 @@
 # and only bundled into the exe; it is never committed (its license is not the repo's).
 #
 # Per-person exes are not rebuilt: package-for.ps1 appends that person's profile to dist\disnuts.exe.
-param([switch]$SkipTests, [switch]$PyInstaller)
+#
+# Then dist\DisnutsSetup.exe (the installer friends get) is compiled from installer\disnuts.iss with
+# Inno Setup 6 (free). Install it once with:  winget install --id JRSoftware.InnoSetup --scope user
+# (-NoInstaller skips this step.)
+param([switch]$SkipTests, [switch]$PyInstaller, [switch]$NoInstaller)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $started = Get-Date
@@ -67,4 +71,21 @@ if ($PyInstaller) {
 $exe = Get-Item dist\disnuts.exe
 '{0}  ({1:N1} MB)' -f $exe.FullName, ($exe.Length / 1MB)
 & $exe --version
+
+if (-not $NoInstaller) {
+    $iscc = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $iscc) { $c = Get-Command ISCC.exe -ErrorAction SilentlyContinue; if ($c) { $iscc = $c.Source } }
+    if (-not $iscc) {
+        Write-Warning 'Inno Setup 6 not found: skipping DisnutsSetup.exe (winget install --id JRSoftware.InnoSetup --scope user)'
+    } else {
+        & $iscc /Q "/DMyVersion=$version" installer\disnuts.iss
+        if ($LASTEXITCODE) { throw 'Inno Setup failed' }
+        $setup = Get-Item dist\DisnutsSetup.exe
+        '{0}  ({1:N1} MB)' -f $setup.FullName, ($setup.Length / 1MB)
+    }
+}
 'Build took {0:N0} s' -f ((Get-Date) - $started).TotalSeconds
