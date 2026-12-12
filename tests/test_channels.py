@@ -258,3 +258,33 @@ async def test_named_voice_rooms_are_separate(cli):
     assert m["type"] == "error"
     for w in (a, b, c):
         await w.close()
+
+
+# ---- command line ---------------------------------------------------------------------------
+async def test_cli_client_calls(cli, monkeypatch, tmp_path):
+    from disnuts import client
+    from disnuts.cli import build_parser
+    host = await make_user(cli, "host")
+    login = {"server": str(cli.make_url("")).rstrip("/"), "token": host["Authorization"][7:]}
+    monkeypatch.setattr(client, "require_login", lambda: login)
+    cat = await client.create_category("Games")
+    ch = await client.create_channel("raids", "voice", "Games", "tue")
+    assert ch["kind"] == "voice" and ch["category_id"] == cat["id"]
+    assert (await client.update_channel("raids", name="raid-night"))["name"] == "raid-night"
+    assert (await client.update_channel("raid-night", category_id=""))["category_id"] is None
+    assert (await client.update_category("Games", name="Gaming"))["name"] == "Gaming"
+    assert (await client.delete_channel("raid-night"))["deleted"] == "raid-night"
+    await client.delete_category("Gaming")
+    assert (await client.rename_server("Lunch"))["name"] == "Lunch"
+    icon = tmp_path / "i.png"
+    icon.write_bytes(PNG)
+    assert (await client.server_icon(str(icon)))["icon"] == 1
+    assert (await client.server_icon(None))["icon"] is None
+    with pytest.raises(client.ClientError):
+        await client.delete_channel("nope")
+    a = build_parser().parse_args(["channel", "create", "duos", "--voice", "--category", "Games"])
+    assert (a.action, a.name, a.voice, a.category) == ("create", "duos", True, "Games")
+    a = build_parser().parse_args(["category", "rename", "Games", "Gaming"])
+    assert (a.action, a.new_name) == ("rename", "Gaming")
+    a = build_parser().parse_args(["server", "icon", "--remove"])
+    assert a.remove

@@ -177,6 +177,67 @@ async def channels():
     return (await api("GET", "/api/channels"))["channels"]
 
 
+async def channel_state() -> dict:
+    return await api("GET", "/api/channels")
+
+
+async def _channel_id(name: str) -> int:
+    key = name.strip().lstrip("#").lower()
+    for c in (await channel_state())["channels"]:
+        if c["name"] == key:
+            return c["id"]
+    raise ClientError(f"There's no channel called {key}. See them with: disnuts channel list")
+
+
+async def _category_id(name: str) -> int:
+    st = await channel_state()
+    hits = [c for c in st["categories"] if c["name"].lower() == name.strip().lower() or str(c["id"]) == name.strip()]
+    if not hits:
+        raise ClientError(f"There's no category called {name}. See them with: disnuts channel list")
+    return hits[0]["id"]
+
+
+async def create_channel(name: str, kind: str = "text", category: str | None = None, topic: str = "") -> dict:
+    body = {"name": name, "kind": kind, "topic": topic}
+    if category:
+        body["category_id"] = await _category_id(category)
+    return (await api("POST", "/api/channels", json=body))["channel"]
+
+
+async def update_channel(channel: str, **changes) -> dict:
+    cid = await _channel_id(channel)
+    if changes.get("category_id") is not None and not isinstance(changes["category_id"], int):
+        changes["category_id"] = await _category_id(changes["category_id"]) if changes["category_id"] else None
+    return (await api("PATCH", f"/api/channels/{cid}", json=changes))["channel"]
+
+
+async def delete_channel(name: str) -> dict:
+    return await api("DELETE", f"/api/channels/{await _channel_id(name)}")
+
+
+async def create_category(name: str) -> dict:
+    return (await api("POST", "/api/categories", json={"name": name}))["category"]
+
+
+async def update_category(category: str, **changes) -> dict:
+    return (await api("PATCH", f"/api/categories/{await _category_id(category)}", json=changes))["category"]
+
+
+async def delete_category(name: str) -> dict:
+    return await api("DELETE", f"/api/categories/{await _category_id(name)}")
+
+
+async def rename_server(name: str) -> dict:
+    return (await api("PUT", "/api/server", json={"name": name}))["server"]
+
+
+async def server_icon(path: str | None) -> dict:
+    if path is None:
+        return (await api("DELETE", "/api/server/icon"))["server"]
+    data = Path(path).read_bytes()
+    return (await api("PUT", "/api/server/icon", data=data))["server"]
+
+
 async def history(channel: str, limit: int = 50):
     return (await api("GET", "/api/messages", params={"channel": channel, "limit": str(limit)}))["messages"]
 

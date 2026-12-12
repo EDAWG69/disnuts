@@ -124,6 +124,78 @@ def cmd_channels(args):
         print(f"#{c['channel']:<20} {c['messages']:>6} messages   last {client.fmt_time(c['last_at'], True)}")
 
 
+def print_channels(st: dict):
+    cats = {c["id"]: c["name"] for c in st["categories"]}
+    groups: dict = {}
+    for c in st["channels"]:
+        groups.setdefault(c["category_id"], []).append(c)
+    order = [None] + [c["id"] for c in st["categories"]]
+    print(f"{st['server']['name']}")
+    for gid in order:
+        rows = groups.get(gid, [])
+        print(f"\n  {cats[gid].upper() if gid else '(no category)'}")
+        for c in rows:
+            mark = "#" if c["kind"] == "text" else "~"
+            extra = f"{c['messages']} messages" if c["kind"] == "text" else "voice"
+            topic = f"  - {c['topic']}" if c.get("topic") else ""
+            print(f"    {mark}{c['name']:<24} {extra}{topic}")
+
+
+def cmd_channel(args):
+    a = args.action
+    if a == "list":
+        print_channels(asyncio.run(client.channel_state()))
+    elif a == "create":
+        c = asyncio.run(client.create_channel(args.name, "voice" if args.voice else "text", args.category, args.topic or ""))
+        print(f"Made {'voice' if c['kind'] == 'voice' else 'text'} channel {c['name']}.")
+    elif a == "rename":
+        changes = {}
+        if args.new_name:
+            changes["name"] = args.new_name
+        if args.topic is not None:
+            changes["topic"] = args.topic
+        if args.category is not None:
+            changes["category_id"] = args.category or None
+        if args.position is not None:
+            changes["position"] = args.position
+        if not changes:
+            raise SystemExit("Nothing to change: give a new name, --topic, --category or --position.")
+        c = asyncio.run(client.update_channel(args.name, **changes))
+        print(f"Saved {c['name']}.")
+    elif a == "delete":
+        if not args.yes and input(f"Delete {args.name} and every message in it? Type yes: ").strip().lower() != "yes":
+            print("Kept it.")
+            return
+        r = asyncio.run(client.delete_channel(args.name))
+        print(f"Deleted {r['deleted']} ({r['messages']} messages).")
+
+
+def cmd_category(args):
+    a = args.action
+    if a == "create":
+        print(f"Made category {asyncio.run(client.create_category(args.name))['name']}.")
+    elif a == "rename":
+        changes = {"name": args.new_name} if args.new_name else {}
+        if args.position is not None:
+            changes["position"] = args.position
+        if not changes:
+            raise SystemExit("Nothing to change: give a new name or --position.")
+        print(f"Saved category {asyncio.run(client.update_category(args.name, **changes))['name']}.")
+    elif a == "delete":
+        asyncio.run(client.delete_category(args.name))
+        print(f"Deleted category {args.name}. Its channels are still there, without a category.")
+
+
+def cmd_server(args):
+    if args.action == "rename":
+        print(f"This server is now called {asyncio.run(client.rename_server(args.name))['name']}.")
+    elif args.action == "icon":
+        if not (args.file or args.remove):
+            raise SystemExit("Give a picture file (PNG, JPEG or WebP), or --remove.")
+        s = asyncio.run(client.server_icon(None if args.remove else args.file))
+        print("Icon saved." if s["icon"] else "Icon removed.")
+
+
 def cmd_send(args):
     clip = asyncio.run(client.send_file(args.file, args.channel))
     print(f"Sent. Clip id {clip['id']} ({client.fmt_size(clip['size'])}), posted in #{clip['channel']}.")
@@ -696,6 +768,46 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("channels", help="list channels")
     s.set_defaults(func=cmd_channels)
+
+    s = sub.add_parser("channel", help="list, create, rename or delete channels")
+    cs = s.add_subparsers(dest="action", metavar="action", required=True)
+    c = cs.add_parser("list", help="channels and categories")
+    c = cs.add_parser("create", help="make a channel")
+    c.add_argument("name")
+    c.add_argument("--voice", action="store_true", help="a voice channel (default: text)")
+    c.add_argument("--category", help="put it in this category")
+    c.add_argument("--topic")
+    c = cs.add_parser("rename", help="rename, change topic, move or reorder a channel")
+    c.add_argument("name")
+    c.add_argument("new_name", nargs="?")
+    c.add_argument("--topic")
+    c.add_argument("--category", help='move into this category ("" = no category)')
+    c.add_argument("--position", type=int, help="place in its list, 0 = top")
+    c = cs.add_parser("delete", help="delete a channel and every message in it")
+    c.add_argument("name")
+    c.add_argument("--yes", action="store_true", help="don't ask")
+    s.set_defaults(func=cmd_channel)
+
+    s = sub.add_parser("category", help="create, rename or delete channel categories")
+    cs = s.add_subparsers(dest="action", metavar="action", required=True)
+    c = cs.add_parser("create")
+    c.add_argument("name")
+    c = cs.add_parser("rename")
+    c.add_argument("name")
+    c.add_argument("new_name", nargs="?")
+    c.add_argument("--position", type=int, help="place in the list, 0 = top")
+    c = cs.add_parser("delete", help="its channels stay, without a category")
+    c.add_argument("name")
+    s.set_defaults(func=cmd_category)
+
+    s = sub.add_parser("server", help="(host) the server's name and icon")
+    cs = s.add_subparsers(dest="action", metavar="action", required=True)
+    c = cs.add_parser("rename")
+    c.add_argument("name")
+    c = cs.add_parser("icon", help="set the icon from a PNG, JPEG or WebP file (max 256 KB)")
+    c.add_argument("file", nargs="?")
+    c.add_argument("--remove", action="store_true")
+    s.set_defaults(func=cmd_server)
 
     s = sub.add_parser("send", help="upload a clip (any size) and post it in chat")
     s.add_argument("file")
