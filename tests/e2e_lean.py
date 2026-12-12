@@ -27,6 +27,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tests"))
 from e2e_app import free_port, wait_js  # noqa: E402
+from e2e_common import cleanup, launch, make_home  # noqa: E402
 
 PW = "test password 1"
 
@@ -46,7 +47,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--server-python", default=sys.executable)
     a = ap.parse_args()
-    home = Path(tempfile.mkdtemp(prefix="disnuts-lean-"))
+    home = make_home("disnuts-lean-")
     port = free_port()
     env = {**os.environ, "DISNUTS_HOME": str(home), "PYTHONIOENCODING": "utf-8",
            "DISNUTS_WG_CONF": str(home / "no-network-here.conf"), "DISNUTS_LOCAL_DIR": str(home / "local")}
@@ -66,7 +67,7 @@ def main():
 
     try:
         with sync_playwright() as p:
-            br = p.chromium.launch(args=["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+            br = launch(p, ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
                                          "--autoplay-policy=no-user-gesture-required"])
             pages = []
             for name in ("alice", "bob"):
@@ -135,14 +136,14 @@ def main():
 
             step("mute switches the mic track off")
             pa.click("#muteBtn")
-            assert pa.evaluate("() => window.__disnuts.gateOpen === false")
+            wait_js(pa, "window.__disnuts.gateOpen === false", 3000)
             pa.click("#muteBtn")
 
             assert not ea and not eb, (ea, eb)
             step("all good")
             br.close()
     finally:
-        srv.terminate()
+        cleanup(home, srv)
 
 
 if __name__ == "__main__":

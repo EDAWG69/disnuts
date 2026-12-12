@@ -28,6 +28,9 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from e2e_common import cleanup, launch, make_home, shots_dir  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 PW = "correct horse 9"
@@ -47,10 +50,10 @@ def png(w=300, h=200):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--shots", default=str(Path(tempfile.gettempdir()) / "disnuts-e2e-invite"))
+    ap.add_argument("--shots", help="keep screenshots in this folder (default: deleted with the temp data)")
     a = ap.parse_args()
-    shots = Path(a.shots); shots.mkdir(parents=True, exist_ok=True)
-    home = Path(tempfile.mkdtemp(prefix="disnuts-e2e-inv-"))
+    home = make_home("disnuts-e2e-inv-")
+    shots = shots_dir(a.shots, home)
     conf = home / "wg" / "disnuts.conf"
     conf.parent.mkdir()
     os.environ.update({"DISNUTS_WG_CONF": str(conf), "DISNUTS_HOME": str(home), "DISNUTS_LOCAL_DIR": str(home / "local")})
@@ -90,7 +93,7 @@ def main():
             return out.split("Invite code: ")[1].split()[0]
 
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = launch(p)
             errors = []
 
             def page():
@@ -179,11 +182,7 @@ def main():
             assert not bad, bad
         print("OK: invite flow works")
     finally:
-        srv.terminate()
-        try:
-            srv.wait(5)
-        except subprocess.TimeoutExpired:
-            srv.kill()
+        cleanup(home, srv)
 
 
 if __name__ == "__main__":

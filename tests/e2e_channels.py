@@ -22,6 +22,9 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from e2e_common import cleanup, launch, make_home, shots_dir  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 PW = "test password 1"
 PNG_1PX = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
@@ -39,11 +42,11 @@ def step(msg):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--shots", default=str(Path(tempfile.gettempdir()) / "disnuts-e2e-channels"))
+    ap.add_argument("--shots", help="keep screenshots in this folder (default: deleted with the temp data)")
     ap.add_argument("--server-python", default=sys.executable)
     a = ap.parse_args()
-    shots = Path(a.shots); shots.mkdir(parents=True, exist_ok=True)
-    home = Path(tempfile.mkdtemp(prefix="disnuts-e2e-"))
+    home = make_home("disnuts-e2e-ch-")
+    shots = shots_dir(a.shots, home)
     port = free_port()
     env = {**os.environ, "DISNUTS_HOME": str(home), "PYTHONIOENCODING": "utf-8",
            "DISNUTS_WG_CONF": str(home / "no-network-here.conf"), "DISNUTS_LOCAL_DIR": str(home / "local")}
@@ -63,7 +66,7 @@ def main():
             return re.search(r"Invite code: (\S+)", out).group(1)
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(args=["--use-angle=d3d11", "--enable-gpu-rasterization"])
+            browser = launch(p)
             A = browser.new_context(viewport={"width": 1400, "height": 860})
             B = browser.new_context(viewport={"width": 1400, "height": 860})
             pa, pb = A.new_page(), B.new_page()
@@ -167,14 +170,10 @@ def main():
             pb.screenshot(path=str(shots / "06-member-view.png"))
             if errors:
                 raise SystemExit("browser errors:\n" + "\n".join(errors))
-            step(f"all good; screenshots in {shots}")
+            step("all good" + (f"; screenshots in {shots}" if a.shots else ""))
             browser.close()
     finally:
-        srv.terminate()
-        try:
-            srv.wait(5)
-        except Exception:
-            srv.kill()
+        cleanup(home, srv)
 
 
 if __name__ == "__main__":

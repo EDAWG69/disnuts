@@ -21,11 +21,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import ssl
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from e2e_common import cleanup, launch, make_home, shots_dir  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PW = "test password 1"
@@ -52,11 +56,11 @@ def step(m):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--https", action="store_true")
-    ap.add_argument("--shots", default=str(Path(tempfile.gettempdir()) / "disnuts-e2e-shots"))
+    ap.add_argument("--shots", help="keep screenshots in this folder (default: deleted with the temp data)")
     ap.add_argument("--server-python", default=str(ROOT / ".venv" / "Scripts" / "python.exe"))
     a = ap.parse_args()
-    shots = Path(a.shots); shots.mkdir(parents=True, exist_ok=True)
-    home = Path(tempfile.mkdtemp(prefix="disnuts-e2e-"))
+    home = make_home("disnuts-e2e-")
+    shots = shots_dir(a.shots, home)
     port = free_port()
     # DISNUTS_WG_CONF: never let the test server see this PC's real private-network config
     env = {**os.environ, "DISNUTS_HOME": str(home), "PYTHONIOENCODING": "utf-8",
@@ -100,7 +104,7 @@ def main():
                                  capture_output=True, text=True, check=True).stdout.strip()
             extra.append("--ignore-certificate-errors-spki-list=" + pin)
         with sync_playwright() as p:
-            browser = p.chromium.launch(args=extra + [
+            browser = launch(p, extra + [
                 "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
                 "--auto-select-desktop-capture-source=Entire screen", "--autoplay-policy=no-user-gesture-required"])
             mk = lambda **kw: browser.new_context(permissions=["microphone"], **kw)
@@ -199,7 +203,14 @@ def main():
             cid = pa.locator("#msgs .clip", has_text="oops.txt").get_attribute("data-clip")
             rb = pb.locator("#msgs .msg", has_text="oops.txt"); rb.hover(); rb.locator("[data-ma=del]").click(modifiers=["Shift"])
             expect(pa.locator("#msgs")).not_to_contain_text("oops.txt", timeout=10000)
-            assert pa.request.get(base + "/api/clips/" + cid).status == 404     # file and row gone (request API: no console noise)
+            # file and row gone (asked outside the page: no console noise; the test CA isn't trusted there)
+            sid = next(c["value"] for c in A.cookies() if c["name"] == "disnuts_sid")
+            try:
+                urllib.request.urlopen(urllib.request.Request(base + "/api/clips/" + cid, headers={"Cookie": "disnuts_sid=" + sid}),
+                                       context=ctx_ssl if a.https else None)
+                raise AssertionError("deleted clip still downloads")
+            except urllib.error.HTTPError as e:
+                assert e.code == 404, e.code
             assert not list((home / "data" / "clips").glob(cid + ".*")) if (home / "data" / "clips").exists() else True
 
             step("voice: both join Squad, WebRTC connects")
@@ -464,13 +475,9 @@ def main():
                 print("\n".join(bad))
                 raise SystemExit("page errors")
             browser.close()
-        step(f"ALL PASSED  (screenshots in {shots})")
+        step("ALL PASSED" + (f"  (screenshots in {shots})" if a.shots else ""))
     finally:
-        srv.terminate()
-        try:
-            srv.wait(5)
-        except Exception:
-            srv.kill()
+        cleanup(home, srv)
 
 
 if __name__ == "__main__":

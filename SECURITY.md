@@ -4,8 +4,7 @@
 
 Please report security problems privately, not in a public issue.
 
-- Use GitHub's **Report a vulnerability** button (Security tab > Advisories), or
-- email **<SECURITY-CONTACT-EMAIL>**.
+Report privately through GitHub: Security tab > Report a vulnerability.
 
 Include what you found, how to reproduce it, and the version (`disnuts --version`).
 We aim to reply within 7 days and to fix confirmed issues before disclosing them.

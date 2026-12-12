@@ -1,5 +1,5 @@
 ; DisnutsSetup.exe: installs dist\disnuts.exe (built by build.ps1), compiled with Inno Setup 6 (free).
-;   ISCC.exe /DMyVersion=0.6.0 installer\disnuts.iss      (build.ps1 does this)
+;   ISCC.exe /DMyVersion=1.0.0 installer\disnuts.iss      (build.ps1 does this)
 ;
 ; What it does, all visible in this file:
 ;   * copies disnuts.exe to Program Files\Disnuts (only administrators can change it there, which
@@ -15,7 +15,7 @@
 ; own settings (%LOCALAPPDATA%\Disnuts) are left alone.
 
 #ifndef MyVersion
-  #define MyVersion "0.0.0"
+  #define MyVersion "1.0.0"
 #endif
 
 [Setup]

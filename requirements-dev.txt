@@ -1,5 +1,10 @@
+# Build and test tools, pinned. The app's own packages come from requirements.txt and are held to
+# the exact versions in requirements.lock (which also has hashes, used by the Debian install).
 -r requirements.txt
-pytest
-pytest-aiohttp
-pyinstaller
-nuitka
+-c requirements-pins.txt
+pytest==9.2.0
+pytest-asyncio==1.5.0
+pytest-aiohttp==1.1.1
+Nuitka==4.4.3
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
