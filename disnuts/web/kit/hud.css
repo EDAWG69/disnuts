@@ -333,6 +333,9 @@
 [data-theme="hud"] .dlg p { color: var(--text2); }
 [data-theme="hud"] .dlg .ft { border-top: 1px solid var(--line); }
 [data-theme="hud"] .code, [data-theme="hud"] .invcode { background: #0b0804; border-color: var(--line2); color: var(--accent); }
+[data-theme="hud"] .copybox { background: #0b0804; border-color: var(--line2); }
+[data-theme="hud"] .copybox .cb-v { color: var(--accent); }
+[data-theme="hud"] .copybox .cb-b.done { color: var(--ok); border-color: var(--ok); }
 [data-theme="hud"] .gate-form input, [data-theme="hud"] .dlg input.in, [data-theme="hud"] .sform input.in, [data-theme="hud"] .dlg select.in, [data-theme="hud"] .dlg textarea.in {
   background: #0b0804; border: 1px solid var(--line2); color: var(--text); font-family: var(--mono); }
 [data-theme="hud"] .gate-form input:focus, [data-theme="hud"] .dlg input.in:focus, [data-theme="hud"] .sform input.in:focus { border-color: var(--accent); }

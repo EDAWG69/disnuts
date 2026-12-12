@@ -2,8 +2,8 @@
 
 How a link works (see slots.py for the network side):
   1. POST /api/invites {name}: two free invite slots are set aside (no admin prompt: the host
-     registered them earlier). The link is https://edawg69.github.io/disnuts/join#DN1-..., and
-     the DN1 code inside it holds the "link" slot's network key plus a random claim secret.
+     registered them earlier). The link is https://edawg69.github.io/disnuts/join#DN2-..., and
+     the DN2 code inside it holds the "link" slot's network key plus a random claim secret.
   2. The friend's Disnuts app starts the tunnel with that key and calls POST /api/invite/claim
      with the secret. The server answers once with the friend's own profile (the "home" slot,
      plus a sign-up ticket), retires the link slot at once and tells the app to swap keys.

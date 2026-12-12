@@ -6,7 +6,7 @@ key pairs, adds them as [Peer] blocks to the host .conf and applies the .conf to
 tunnel. From then on handing a slot to a friend is pure bookkeeping on the server.
 
 Every invite uses two slots:
-  * the "link" slot, whose private key travels inside the invite link (DN1 code), and
+  * the "link" slot, whose private key travels inside the invite link (DN2 code), and
   * the "home" slot, reserved for the friend. On the friend's first start their app claims the
     invite over the tunnel; the server hands back the home slot's profile, the app swaps to it,
     and the link slot is retired at once. So a link works exactly once: a second person with the

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ksm2Uv9gywXizSaOEYrhELXy5KCctjq/TPdD1+7fZgc='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OcB8ofgQnqhGMocugYIJKyhV6bdPFHfXiVrM7YRupII='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>You're invited to Disnuts</title>
 <!--
   The invite rides in the #fragment, which browsers never send to any server. This page makes no
@@ -34,7 +34,7 @@ h1{font-size:26px;font-weight:600;margin:0 0 28px}
 </main>
 <script>
 (function () {
-  var m = /^#?(DN1-[A-Za-z0-9_-]{20,8000})$/.exec(location.hash || "");
+  var m = /^#?(DN[12]-[A-Za-z0-9_-]{20,8000})$/.exec(location.hash || "");
   var code = m ? m[1] : "";
   if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   function copy() {
@@ -49,18 +49,31 @@ h1{font-size:26px;font-weight:600;margin:0 0 28px}
   }
   copy();
   document.getElementById("get").addEventListener("click", copy);
-  // Who sent it: the name is inside the invite (compressed), decoded right here.
-  if (!code || typeof DecompressionStream === "undefined") return;
+  // Who sent it: the name is inside the invite, read right here.
+  function shown(f) {
+    if (typeof f === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(f)) document.getElementById("who").textContent = f + " invited you to Disnuts";
+  }
+  if (!code) return;
   try {
     var b = code.slice(4).replace(/-/g, "+").replace(/_/g, "/");
     while (b.length % 4) b += "=";
     var bin = atob(b), bytes = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if (code.charAt(2) === "2") {   // DN2: packed bytes + CRC-32; the sender's name follows the fixed fields
+      var n = bytes.length - 4, crc = -1, c, k, p = 0;
+      for (i = 0; i < n; i++) { c = (crc ^ bytes[i]) & 255; for (k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xEDB88320 : c >>> 1; crc = (crc >>> 8) ^ c; }
+      if (((crc ^ -1) >>> 0) !== ((bytes[n] << 24 | bytes[n + 1] << 16 | bytes[n + 2] << 8 | bytes[n + 3]) >>> 0)) return;
+      var flags = bytes[p]; p += 102;
+      p += bytes[p] === 4 ? 5 : 2 + bytes[p + 1];
+      p += 2;
+      for (k = bytes[p++]; k > 0; k--) p += 2 + bytes[p + 1];
+      p += 1 + bytes[p];
+      if ((flags & 1) && p < n && p + 1 + bytes[p] <= n) shown(String.fromCharCode.apply(null, bytes.subarray(p + 1, p + 1 + bytes[p])));
+      return;
+    }
+    if (typeof DecompressionStream === "undefined") return;
     var s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
-    new Response(s).text().then(function (txt) {
-      var f = JSON.parse(txt).f;
-      if (typeof f === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(f)) document.getElementById("who").textContent = f + " invited you to Disnuts";
-    }).catch(function () {});
+    new Response(s).text().then(function (txt) { shown(JSON.parse(txt).f); }).catch(function () {});
   } catch (e) {}
 })();
 </script>

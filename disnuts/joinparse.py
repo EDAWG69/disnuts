@@ -1,14 +1,14 @@
 """Read whatever a friend pastes into the first-run box and turn it into a saved profile.
 
 Two kinds of invite exist, and the paste box takes both:
-  * a DN1 invite (from `disnuts invite NAME`, a one-click link, or the app's Invite button): it
+  * a DN2 invite (or an older DN1 one; from `disnuts invite NAME`, a one-click link, or the app's Invite button): it
     carries the private-network key, the server's address and the pin for its certificate.
   * a plain sign-up code from `disnuts invite` (no name), e.g. ABCD-EFGH-JKMN, plus the server's
     address, for a PC that can already reach the server (same network, or its own VPN). There is
     no network key here, so Disnuts connects straight to that address.
 
 For a plain code, Disnuts fetches the server's own certificate authority once and pins it (the
-same pin a DN1 invite carries), so the app window trusts that server and nothing else, and
+same pin a DN2 invite carries), so the app window trusts that server and nothing else, and
 nobody has to install a certificate by hand.
 """
 from __future__ import annotations
@@ -63,12 +63,12 @@ def find_address(text: str, code: str | None = None) -> str | None:
 
 
 def parse(text: str) -> tuple[str, str | None, str | None]:
-    """('dn1', None, None) | ('plain', address, code). Raises JoinError with a plain message."""
+    """('dn', None, None) | ('plain', address, code). Raises JoinError with a plain message."""
     t = (text or "").strip()
     if not t:
         raise JoinError(NOTHING)
     if re.search(r"DN\d+-[A-Za-z0-9_-]{10,}", re.sub(r"\s+", "", t), re.IGNORECASE):
-        return "dn1", None, None
+        return "dn", None, None
     no_addr = HOST_RE.sub(" ", URL_RE.sub(" ", t))       # a port like :7787 is never part of the code
     m = CODE_RE.search(no_addr)
     code = m.group(0) if m else None
@@ -110,9 +110,9 @@ def direct_profile(server_url: str, code: str, fetch=fetch_ca) -> dict:
 
 def profile_from_text(text: str, now: float | None = None, fetch=fetch_ca) -> dict:
     """Any invite a host can produce -> a profile ready to save. Raises InviteError (JoinError for
-    the plain-code path; DN1 problems keep their own messages)."""
+    the plain-code path; DN2/DN1 problems keep their own messages)."""
     kind, addr, code = parse(text)
-    if kind == "dn1":
+    if kind == "dn":
         return decode(text, now)
     return direct_profile(addr, code, fetch)
 

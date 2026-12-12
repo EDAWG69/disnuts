@@ -929,7 +929,7 @@ def build_parser() -> argparse.ArgumentParser:
     wg_opts(sub.choices["invite"])
 
     s = sub.add_parser("use-code", help="(friend) paste an invite code from the host, save it and connect")
-    s.add_argument("code", nargs="*", help="the DN1-... code or link, or SERVER-ADDRESS CODE (omit to be asked)")
+    s.add_argument("code", nargs="*", help="the DN2-... code or link, or SERVER-ADDRESS CODE (omit to be asked)")
     s.add_argument("--no-connect", action="store_true", help="only check and save the code")
     s.set_defaults(func=cmd_use_code)
 

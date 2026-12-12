@@ -54,6 +54,13 @@ def isolated(tmp_path, monkeypatch):
 
 def test_roundtrip(profile):
     code = invitecode.encode(profile)
+    assert code.startswith("DN2-") and len(code) < 240
+    assert set(code[4:]) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+    assert invitecode.decode(code) == profile
+
+
+def test_dn1_roundtrip_still_read(profile):
+    code = invitecode.encode_v1(profile)
     assert code.startswith("DN1-") and len(code) < 450
     assert set(code[4:]) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
     assert invitecode.decode(code) == profile
@@ -72,13 +79,16 @@ def test_pasted_text_is_cleaned_up(profile):
     wrapped = "Here's your Disnuts code:\n  " + "\n".join(code[i:i + 60] for i in range(0, len(code), 60)) + "  \n"
     assert invitecode.decode(wrapped) == profile
     assert invitecode.decode('"' + code + '"') == profile
-    assert invitecode.decode("dn1-" + code[4:]) == profile
+    assert invitecode.decode("dn2-" + code[4:]) == profile
+    old = invitecode.encode_v1(profile)
+    assert invitecode.decode("dn1-" + old[4:]) == profile
 
 
 @pytest.mark.parametrize("text, msg", [
     ("", "isn't an invite code"),
     ("hello there", "isn't an invite code"),
-    ("DN2-abcdefgh", "newer Disnuts"),
+    ("DN3-abcdefgh", "newer Disnuts"),
+    ("DN2-abcdefgh", "incomplete or mistyped"),
     ("DN1-abc", "incomplete or mistyped"),
 ])
 def test_bad_codes(text, msg):
@@ -101,7 +111,7 @@ def _forge(c: dict) -> str:
 
 
 def _compact(profile):
-    return json.loads(zlib.decompress(base64.urlsafe_b64decode(invitecode.encode(profile)[4:] + "===")))
+    return json.loads(zlib.decompress(base64.urlsafe_b64decode(invitecode.encode_v1(profile)[4:] + "===")))
 
 
 def test_expired(profile):
@@ -200,7 +210,7 @@ def test_host_invite_command(isolated, capsys):
     common = ["--conf", str(conf), "--no-apply", "--no-clipboard"]
     cli.main(["invite", "alice", "--endpoint", "203.0.113.7:51820", *common])
     out = capsys.readouterr().out
-    code = next(line for line in out.splitlines() if line.startswith("DN1-"))
+    code = next(line for line in out.splitlines() if line.startswith("DN2-"))
     assert "Send it privately, e.g. by text" in out and "remove-device alice" in out
     p = invitecode.decode(code)
     reg = wg.Registry(conf)
@@ -217,7 +227,7 @@ def test_host_invite_command(isolated, capsys):
     db.close()
     # a second invite for the same name: same network key, now a login token (no expiry)
     cli.main(["invite", "alice", *common])
-    p2 = invitecode.decode(next(l for l in capsys.readouterr().out.splitlines() if l.startswith("DN1-")))
+    p2 = invitecode.decode(next(l for l in capsys.readouterr().out.splitlines() if l.startswith("DN2-")))
     assert p2["wg"]["private_key"] == dev["private_key"] and "token" in p2["login"] and "expires" not in p2
     # remove-device cuts them off: their key is gone from the host conf
     cli.main(["remove-device", "alice", "--conf", str(conf), "--no-apply"])
@@ -238,3 +248,96 @@ def test_package_still_works(isolated, capsys):
     assert "Treat this file like a password" in capsys.readouterr().out
     p = wg.read_embedded_profile(out)
     assert p["name"] == "bob" and p["wg"]["private_key"] == wg.Registry(conf).devices["bob"]["private_key"]
+
+
+# ---- DN2 ---------------------------------------------------------------------------------------
+def _dn2(body: bytes) -> str:
+    import struct
+    return "DN2-" + base64.urlsafe_b64encode(body + struct.pack(">I", zlib.crc32(body))).decode().rstrip("=")
+
+
+def _body(code: str) -> bytes:
+    return base64.urlsafe_b64decode(code[4:] + "===")[:-4]
+
+
+@pytest.mark.parametrize("login, expires, frm", [
+    ({"token": "T" * 43}, None, None),                                   # not raw base64url: kept as text
+    ({"token": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"}, None, None),  # 43 chars that are 32 raw bytes
+    ({"invite": "ABCD-EFGH-JKMN"}, 2_000_000_000, None),                 # packed into 8 bytes
+    ({"invite": "ABCD-EFGH-JKLM"}, 2_000_000_000, None),                 # not the code alphabet: text
+    ({"claim": "q" * 32}, 2_000_000_000, "ethan"),
+])
+def test_dn2_roundtrip_logins(profile, login, expires, frm):
+    import secrets
+    profile["login"] = login
+    if frm:
+        profile["from"] = frm
+    got = invitecode.decode(invitecode.encode(profile, expires), now=0)
+    want = dict(profile, **({"expires": expires} if expires else {}))
+    assert got == want
+    profile["login"] = {"token": secrets.token_urlsafe(32)}
+    assert invitecode.decode(invitecode.encode(profile)) == profile
+
+
+def test_dn2_keeps_non_default_settings(profile):
+    profile["server_url"] = "https://disnuts.example.net:9443"
+    profile["wg"].update(endpoint="home.example.net:40000", keepalive=15, mtu=1380,
+                         allowed_ips=["10.99.0.0/24", "192.168.5.0/24"])
+    assert invitecode.decode(invitecode.encode(profile)) == profile
+
+
+def test_dn2_is_much_shorter(profile):
+    import secrets
+    profile["login"] = {"token": secrets.token_urlsafe(32)}
+    assert len(invitecode.encode(profile)) < 0.62 * len(invitecode.encode_v1(profile))
+
+
+def test_dn2_carries_the_full_pin_and_keys(profile):
+    b = _body(invitecode.encode(profile))
+    for k in (profile["wg"]["private_key"], profile["wg"]["server_public_key"], profile["ca_spki"]):
+        assert base64.b64decode(k) in b
+
+
+def test_dn2_every_flipped_or_cut_code_is_refused(profile):
+    code = invitecode.encode(profile, 2_000_000_000)
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    for i in range(4, len(code) - 1):        # the last character carries padding bits only partly
+        bad = code[:i] + alphabet[(alphabet.index(code[i]) + 7) % 64] + code[i + 1:]
+        with pytest.raises(InviteError):
+            invitecode.decode(bad, now=0)
+    for n in (5, 10, 40, len(code) - 4):
+        with pytest.raises(InviteError, match="incomplete or mistyped"):
+            invitecode.decode(code[:n], now=0)
+
+
+@pytest.mark.parametrize("mutate, msg", [
+    (lambda b: bytes([b[0] | 0x80]) + b[1:], "newer Disnuts"),          # a flag this version doesn't know
+    (lambda b: b + b"x", "incomplete or mistyped"),                      # trailing junk (with a good CRC)
+    (lambda b: b[:-3], "incomplete or mistyped"),                        # cut short (with a good CRC)
+    (lambda b: b[:101] + bytes([40]) + b[102:], "network settings"),     # prefix /40
+    (lambda b: b[:102] + bytes([9]) + b[103:], "network settings"),      # unknown endpoint kind
+])
+def test_dn2_forged_with_good_checksum_is_refused(profile, mutate, msg):
+    code = invitecode.encode(profile)
+    with pytest.raises(InviteError, match=msg):
+        invitecode.decode(_dn2(mutate(_body(code))))
+
+
+def test_dn2_forged_bad_values_hit_validation(profile):
+    profile["name"] = "bad name!"
+    with pytest.raises(InviteError, match="damaged \\(name\\)"):
+        invitecode.decode(invitecode.encode(profile))
+    profile["name"] = "alice"
+    profile["server_url"] = "http://10.99.0.1:7787"
+    with pytest.raises(InviteError, match="damaged \\(server address\\)"):
+        invitecode.decode(invitecode.encode(profile))
+    profile["server_url"] = "https://10.99.0.1:7787"
+    profile["login"] = {}
+    with pytest.raises(InviteError, match="damaged \\(login\\)"):
+        invitecode.decode(invitecode.encode(profile))
+
+
+def test_dn2_expired(profile):
+    profile["login"] = {"invite": "ABCD-EFGH-JKMN"}
+    with pytest.raises(InviteError, match="expired on"):
+        invitecode.decode(invitecode.encode(profile, time.time() - 60))

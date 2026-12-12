@@ -52,7 +52,7 @@ async def signup(c, name, code=None):
 
 
 def code_of(link):
-    assert link.startswith("https://edawg69.github.io/disnuts/join#DN1-")
+    assert link.startswith("https://edawg69.github.io/disnuts/join#DN2-")
     return link.split("#", 1)[1]
 
 

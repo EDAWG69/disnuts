@@ -881,9 +881,35 @@ function addServerDlg() {
     '<p class="snote">Join with an invite from a friend who hosts one. Hosting runs Disnuts on your own PC for your friends.</p>');
   $("asJoin").onclick = joinServerDlg; $("asHost").onclick = hostOwnDlg; $("asJoin").focus();
 }
-function decodeDN1(code) {   // the text invite from `disnuts invite NAME` or an invite link: base64url(zlib(JSON))
-  var b = code.replace(/^DN1-/i, "").replace(/-/g, "+").replace(/_/g, "/"); while (b.length % 4) b += "=";
-  var bytes = Uint8Array.from(atob(b), function (ch) { return ch.charCodeAt(0); });
+function crc32(b) {
+  var c, crc = -1;
+  for (var i = 0; i < b.length; i++) { c = (crc ^ b[i]) & 255; for (var k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xEDB88320 : c >>> 1; crc = (crc >>> 8) ^ c; }
+  return (crc ^ -1) >>> 0;
+}
+function decodeInvite(code) {   // a DN2 or DN1 invite (from `disnuts invite NAME` or an invite link) -> {s: server URL, f: who sent it}
+  var v = code.charAt(2), b = code.slice(4).replace(/-/g, "+").replace(/_/g, "/"); while (b.length % 4) b += "=";
+  var bytes;
+  try { bytes = Uint8Array.from(atob(b), function (ch) { return ch.charCodeAt(0); }); } catch (e) { return Promise.reject(e); }
+  if (v === "2") {   // packed bytes + CRC-32 (see invitecode.py for the layout)
+    try {
+      var n = bytes.length - 4, i = 0;
+      if (n < 1 || crc32(bytes.subarray(0, n)) !== ((bytes[n] << 24 | bytes[n + 1] << 16 | bytes[n + 2] << 8 | bytes[n + 3]) >>> 0)) throw new Error("crc");
+      var take = function (k) { if (i + k > n) throw new Error("short"); i += k; return bytes.subarray(i - k, i); };
+      var str = function () { return String.fromCharCode.apply(null, take(take(1)[0])); };
+      var flags = take(1)[0]; take(96);
+      var ip = take(4), pre = take(1)[0], net = (((ip[0] << 24) | (ip[1] << 16) | (ip[2] << 8) | ip[3]) >>> 0) & (pre ? (0xFFFFFFFF << (32 - pre)) >>> 0 : 0);
+      var first = pre >= 31 ? net : net + 1;
+      if (take(1)[0] === 4) take(4); else str();
+      take(2);
+      for (var c = take(1)[0]; c > 0; c--) { take(1); str(); }
+      str();
+      var out = { s: "https://" + [first >>> 24, first >>> 16 & 255, first >>> 8 & 255, first & 255].join(".") + ":7787" };
+      if (flags & 1) out.f = str();
+      if (flags & 2) take(4);
+      if (flags & 4) out.s = str();
+      return Promise.resolve(out);
+    } catch (e) { return Promise.reject(e); }
+  }
   if (!window.DecompressionStream) return Promise.reject(new Error("old browser"));
   return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))).text().then(JSON.parse);
 }
@@ -897,10 +923,10 @@ function joinServerDlg() {
   f.elements.inv.addEventListener("input", function () { $("jsAddrF").hidden = !/^\s*[A-Z0-9]{4}(-?[A-Z0-9]{4}){1,3}\s*$/i.test(this.value); });
   function go(e) {
     if (e) e.preventDefault();
-    var t = f.elements.inv.value.replace(/\s+/g, ""), dn = t.match(/DN1-[A-Za-z0-9_-]+/i);
+    var t = f.elements.inv.value.replace(/\s+/g, ""), dn = t.match(/DN[12]-[A-Za-z0-9_-]+/i);
     $("jsErr").textContent = "";
     if (dn) {   // a private-network invite: the address is inside; the network key is for the Disnuts app
-      decodeDN1(dn[0]).then(function (c) {
+      decodeInvite(dn[0]).then(function (c) {
         var url = String(c.s || "").replace(/\/+$/, "");
         if (!URL_OK.test(url)) throw new Error();
         slSave(slUpsert(slLoad(), { url: url, name: "Invite from " + String(c.f || "a friend").slice(0, 24) }));
@@ -3330,12 +3356,23 @@ function closeDlg() { $("scrim").classList.remove("show"); }
 $("dlgX").addEventListener("click", closeDlg);
 $("scrim").addEventListener("click", function (e) { if (e.target === this || e.target.closest("[data-close]")) closeDlg(); });
 function copyText(text, btn) {
-  function ok() { btn.textContent = "Copied"; btn.classList.add("done"); }
+  function ok() {
+    var was = btn.dataset.label || (btn.dataset.label = btn.textContent);
+    btn.textContent = "Copied"; btn.classList.add("done");
+    var st = btn.parentNode && btn.parentNode.querySelector(".cb-st"); if (st) st.textContent = "Copied to the clipboard";
+    clearTimeout(btn._copyT);
+    btn._copyT = setTimeout(function () { btn.textContent = was; btn.classList.remove("done"); if (st) st.textContent = ""; }, 1600);
+  }
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, function () { fallback(); });
   else fallback();
   function fallback() { var ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); } catch (_) {} ta.remove(); ok(); }
 }
 
+/* an invite in a monospace box that wraps cleanly (easy to select by hand), with a small Copy button beside it */
+function copyBox(text, id, label) {
+  return '<div class="copybox"><div class="cb-v">' + esc(text) + '</div><button type="button" class="btn cb-b" id="' + id + '" aria-label="' + esc(label) + '">Copy</button>' +
+    '<span class="cb-st" role="status" aria-live="polite"></span></div>';
+}
 function newInvite() {
   return api("POST", "/api/admin/invite", { minutes: 24 * 60 }).then(function (j) {
     var exp = new Date(j.expires_at * 1000);
@@ -3390,9 +3427,10 @@ function showInviteLink(name, link, expires) {
   openDlg("INVITE FOR " + name.toUpperCase(),
     "<p>Send this link to <b>" + esc(name) + "</b> privately (a direct message, not a group chat). It works once" +
     (expires ? ", until " + esc(new Date(expires * 1000).toLocaleString()) : "") + ". They click it, download Disnuts and open it: that's all.</p>" +
-    '<div class="secret invcode">' + esc(link) + "</div>" + '<button class="btn accent big" id="invCopy">Copy link</button>',
+    copyBox(link, "invCopy", "Copy the invite link"),
     '<span></span><button class="btn" data-close="1">Done</button>', true);
   $("invCopy").onclick = function () { copyText(link, this); };
+  $("invCopy").focus();
 }
 /* host: a fresh link for someone added the old way (`disnuts invite NAME`) */
 function hostNewLink(name) {
