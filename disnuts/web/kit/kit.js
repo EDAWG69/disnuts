@@ -1,7 +1,7 @@
 /* Disnuts UI kit behaviours. Plain JS, no frameworks, no network.
    Load it in <head> (not deferred) so saved theme settings apply before first paint:
      link kit/kit.css, then a plain script tag for kit/kit.js
-   Public API: window.DisnutsKit = {settings, set, toast, confirm, panel, openMenu, closeMenus, avatar, init}
+   Public API: window.DisnutsKit = {settings, set, toast, confirm, panel, drawer, voice, openMenu, closeMenus, avatar, init}
    Markup hooks (all optional, bound on DOMContentLoaded and by DisnutsKit.init(root)):
      [data-k-tabs]            tab strip; each .k-tab has aria-controls="panelId"
      .k-seg                   segmented radio group; data-k-setting="depth" binds a setting
@@ -10,6 +10,10 @@
      .k-range                 keeps the filled track (--k-fill) and an <output for=id> in step
      [data-k-open="id"]       opens <dialog id> (modal) or shows a [hidden] panel
      [data-k-close]           closes its dialog / .k-win / .k-float
+     [data-k-drawer="id"]     opens/closes drawer #id (a .k-drawer inside a .k-layout)
+     .k-layout                gets is-lt-1200 / is-lt-1000 / is-lt-640 classes from its own width
+     .k-dock                  side panel; below 1280px wide it becomes an overlay sheet (Esc / backdrop closes)
+     [data-k-tab="tabId"]     on a menu item: selects that tab (the folded "more" menu)
      [data-k-menu="id"]       button that drops down menu #id
      [data-k-context="id"]    right-click (or Shift+F10 / Menu key) opens menu #id at the pointer
      [data-k-press]           toggles aria-pressed on click (mic, deafen, ...)
@@ -75,14 +79,63 @@
   function valueOf(b) { return b.getAttribute("data-value") || b.value || b.textContent.trim(); }
   function fire(el, name, detail) { el.dispatchEvent(new CustomEvent(name, { bubbles: true, detail: detail })); }
 
+  /* ---------- overlays: dock-as-sheet and drawers share one backdrop ---------- */
+  var NARROW = "(max-width: 1279.98px)"; // keep in step with the .k-dock media query in kit.css
+  var scrim = null, overlayReturn = null;
+  function isOverlay(el) {
+    if (!el || el.hidden) return false;
+    if (el.classList.contains("k-dock")) return matchMedia(NARROW).matches;
+    return el.classList.contains("k-drawer") && el.classList.contains("is-open") && getComputedStyle(el).position === "fixed";
+  }
+  function openOverlays() {
+    return Array.prototype.filter.call(document.querySelectorAll(".k-dock,.k-drawer.is-open"), isOverlay);
+  }
+  function updateScrim() {
+    if (!scrim) {
+      scrim = document.createElement("div"); scrim.className = "k-scrim"; scrim.hidden = true;
+      scrim.addEventListener("click", function () { closeOverlays(true); });
+      document.body.appendChild(scrim);
+    }
+    // drawers that are no longer drawers (window got wider) just close quietly
+    each(document, ".k-drawer.is-open", function (d) { if (getComputedStyle(d).position !== "fixed") setDrawer(d, false); });
+    scrim.hidden = openOverlays().length === 0;
+  }
+  function closeOverlays(restore) {
+    openOverlays().forEach(function (el) { if (el.classList.contains("k-drawer")) setDrawer(el, false); else togglePanel(el, false); });
+    if (restore && overlayReturn && document.contains(overlayReturn)) overlayReturn.focus();
+    overlayReturn = null;
+  }
+  function focusIn(el) { var f = el.querySelector('[aria-checked="true"],[aria-current="true"],button:not([disabled]),input,select'); if (f) f.focus({ preventScroll: true }); }
+
   /* ---------- panels: show/hide a [hidden] panel and keep its opener buttons in step ---------- */
   function togglePanel(el, show) {
     if (typeof el === "string") el = $(el);
     if (!el) return;
     el.hidden = show === undefined ? !el.hidden : !show;
     if (el.id) each(document, '[data-k-open="' + el.id + '"]', function (b) { b.setAttribute("aria-expanded", String(!el.hidden)); });
+    if (!el.hidden) { if (isOverlay(el)) overlayReturn = document.activeElement; focusIn(el); }
+    updateScrim();
     fire(el, el.hidden ? "k:closed" : "k:opened", {});
-    if (!el.hidden) { var f = el.querySelector('[aria-checked="true"],button,input,select'); if (f) f.focus(); }
+  }
+  /* drawers: <aside class="k-win k-drawer k-drawer--left" id=...> opened by [data-k-drawer="id"] */
+  function setDrawer(el, open) {
+    if (typeof el === "string") el = $(el);
+    if (!el) return;
+    open = open === undefined ? !el.classList.contains("is-open") : open;
+    el.classList.toggle("is-open", open);
+    if (el.id) each(document, '[data-k-drawer="' + el.id + '"]', function (b) { b.setAttribute("aria-expanded", String(open)); });
+    if (open) { overlayReturn = document.activeElement; focusIn(el); }
+    if (scrim || open) updateScrim();
+  }
+
+  /* ---------- responsive layouts: classes from the element's own width ---------- */
+  var BPS = [1200, 1000, 640];
+  var ro = window.ResizeObserver ? new ResizeObserver(function (entries) {
+    entries.forEach(function (en) { sizeClasses(en.target, en.contentRect.width); });
+    updateScrim();
+  }) : null;
+  function sizeClasses(el, w) {
+    BPS.forEach(function (bp) { el.classList.toggle("is-lt-" + bp, w < bp); });
   }
 
   /* ---------- tabs ---------- */
@@ -282,6 +335,8 @@
     each(scope, ".k-ticker", setupTicker);
     each(scope, ".k-range", syncRange);
     each(scope, "[data-k-avatar]", function (el) { renderAvatar(el, el.getAttribute("data-k-avatar")); });
+    each(scope, ".k-layout", function (l) { sizeClasses(l, l.getBoundingClientRect().width); if (ro) ro.observe(l); });
+    each(scope, "[data-k-drawer]", function (b) { b.setAttribute("aria-expanded", "false"); b.setAttribute("aria-controls", b.getAttribute("data-k-drawer")); });
     each(scope, ".k-menu", function (m) { m.setAttribute("role", "menu"); each(m, ".k-menu-item", function (i) { i.setAttribute("role", "menuitem"); i.tabIndex = -1; }); });
     each(scope, "[data-k-menu]", function (b) { b.setAttribute("aria-haspopup", "menu"); b.setAttribute("aria-expanded", "false"); });
     syncControls(scope);
@@ -316,6 +371,11 @@
     var pr = t.closest("[data-k-press]");
     if (pr) { pr.setAttribute("aria-pressed", String(pr.getAttribute("aria-pressed") !== "true")); fire(pr, "k:change", { value: pr.getAttribute("aria-pressed") === "true" }); }
 
+    var dr = t.closest("[data-k-drawer]");
+    if (dr) setDrawer(dr.getAttribute("data-k-drawer"));
+    var dx = t.closest(".k-drawer-x");
+    if (dx) setDrawer(dx.closest(".k-drawer"), false);
+
     var op = t.closest("[data-k-open]");
     if (op) {
       var target = $(op.getAttribute("data-k-open"));
@@ -339,6 +399,7 @@
     }
     if (openMenuEl) {
       var item = t.closest(".k-menu-item");
+      if (item && openMenuEl.contains(item) && item.hasAttribute("data-k-tab")) { var tb = $(item.getAttribute("data-k-tab")); closeMenus(); if (tb) selectTab(tb, true); return; }
       if (item && openMenuEl.contains(item)) { fire(openMenuEl, "k:menu", { item: item, value: item.getAttribute("data-value") || item.textContent.trim() }); closeMenus(true); }
       else if (!openMenuEl.contains(t)) closeMenus();
     }
@@ -358,6 +419,7 @@
 
   document.addEventListener("keydown", function (e) {
     if (openMenuEl) { menuKeys(e); return; }
+    if (e.key === "Escape" && openOverlays().length && !document.querySelector("dialog[open]")) { e.preventDefault(); closeOverlays(true); return; }
     var t = e.target;
     // keyboard context menu
     if ((e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && t.closest && t.closest("[data-k-context]")) {
@@ -383,11 +445,12 @@
   });
 
   document.addEventListener("input", function (e) { if (e.target.classList && e.target.classList.contains("k-range")) syncRange(e.target); });
-  addEventListener("resize", function () { closeMenus(); });
+  addEventListener("resize", function () { closeMenus(); updateScrim(); });
   addEventListener("scroll", function () { closeMenus(); }, true);
 
   window.DisnutsKit = {
-    settings: settings, set: set, toast: toast, confirm: confirmDialog, panel: togglePanel,
+    settings: settings, set: set, toast: toast, confirm: confirmDialog, panel: togglePanel, drawer: setDrawer,
+    voice: function (on) { root.setAttribute("data-voice", on ? "on" : "off"); }, // drives the Hot Lunch stall latch
     openMenu: openMenu, closeMenus: closeMenus, init: init,
     avatar: { render: renderAvatar, random: randomAvatar, fromFile: imageToAvatar, url: avatarURL, presets: PRESETS, list: AV_LIST }
   };
