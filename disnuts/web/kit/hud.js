@@ -79,7 +79,9 @@
 
   var acct = document.querySelector(".acct"), acctBtn = $("acctBtn");
   acctBtn.title = "Your profile"; acctBtn.setAttribute("aria-label", "Your profile");
-  acctBtn.innerHTML = '<span class="ab-n" id="acctName">' + ($("acctName") ? $("acctName").textContent : "") + '</span><span class="ab-s"><i class="pres" aria-hidden="true"></i><span id="hudState">Online</span></span>';
+  var shownName = $("acctName") ? $("acctName").textContent : "";   // text, never HTML (display names are free text)
+  acctBtn.innerHTML = '<span class="ab-n" id="acctName"></span><span class="ab-s"><i class="pres" aria-hidden="true"></i><span id="hudState">Online</span></span>';
+  $("acctName").textContent = shownName;
   me.insertBefore(acct, $("meAv").nextSibling);
   var btns = mk("div", "hud-btns");
   btns.appendChild($("muteBtn")); btns.appendChild($("deafBtn")); btns.appendChild($("gearBtn"));

@@ -169,6 +169,8 @@ USER_COLUMNS = {
     "invited_by": "INTEGER",        # user id of whoever invited them (NULL: the host, or before v0.6)
     "slot": "TEXT",                 # their own invite slot (network key), see slots.py
     "avatar": "TEXT",               # JSON {"kind": "initials"|"preset"|"photo", ...}
+    # v1.0.2: the name everyone sees; '' = the login name. The login itself never changes.
+    "display_name": "TEXT NOT NULL DEFAULT ''",
 }
 # columns added in v0.5 (old databases get them on open; old rows keep NULL)
 SESSION_COLUMNS = {
@@ -253,6 +255,15 @@ def temp_password() -> str:
 
 def sha(s: str) -> str:
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def name_key(name: str) -> str:
+    """How two names compare: NFKC (full-width / ligatures fold), no invisible format characters,
+    one space between words, case-folded."""
+    import unicodedata
+    n = unicodedata.normalize("NFKC", name or "")
+    n = "".join(ch for ch in n if unicodedata.category(ch) not in ("Cf", "Cc"))
+    return " ".join(n.split()).casefold()
 
 
 def normalize_code(code: str) -> str:
@@ -361,7 +372,7 @@ class DB:
         c = self.conn
         c.execute("BEGIN IMMEDIATE")
         try:
-            if c.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+            if c.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone() or self.name_clash(name):
                 raise InviteError(f"the name '{name}' is taken, pick another")
             cur = c.execute(
                 "UPDATE invites SET used_at=?, used_by=? WHERE code_hash=? AND used_at IS NULL AND expires_at>?",
@@ -395,8 +406,8 @@ class DB:
 
     def list_users(self):
         return [dict(r) for r in self.conn.execute(
-            "SELECT id, name, created_at, last_seen, pw_hash IS NOT NULL AS has_password, is_admin, invited_by, slot "
-            "FROM users ORDER BY id")]
+            "SELECT id, name, created_at, last_seen, pw_hash IS NOT NULL AS has_password, is_admin, invited_by, slot, "
+            "display_name FROM users ORDER BY id")]
 
     def kick(self, name: str) -> bool:
         row = self.user_by_name(name)
@@ -412,7 +423,7 @@ class DB:
 
     # ---- accounts: passwords + browser sessions -----------------------------------
     USER_COLS = ("id, name, created_at, last_seen, pw_hash IS NOT NULL AS has_password, must_change, is_admin, theme, "
-                 "avatar, invited_by, slot")
+                 "avatar, invited_by, slot, display_name")
 
     def user(self, user_id: int):
         return self.conn.execute(f"SELECT {self.USER_COLS} FROM users WHERE id=?", (user_id,)).fetchone()
@@ -514,7 +525,23 @@ class DB:
         self.conn.execute("UPDATE users SET theme=? WHERE id=?", (theme, user_id))
 
     def members(self) -> list[dict]:
-        return [dict(r) for r in self.conn.execute("SELECT id, name, is_admin, avatar FROM users ORDER BY id")]
+        return [dict(r) for r in self.conn.execute(
+            "SELECT id, name, is_admin, avatar, display_name FROM users ORDER BY id")]
+
+    # ---- display names (the login name stays fixed; see profiles.py) -----------------------------
+    def name_clash(self, name: str, user_id: int | None = None) -> str | None:
+        """The login of another member whose login or display name reads the same as `name`
+        (case, width and invisible characters ignored), else None. Keeps anyone from posing as someone."""
+        key = name_key(name)
+        if not key:
+            return None
+        for r in self.conn.execute("SELECT id, name, display_name FROM users"):
+            if r["id"] != user_id and key in (name_key(r["name"]), name_key(r["display_name"] or "")):
+                return r["name"]
+        return None
+
+    def set_display_name(self, user_id: int, display: str):
+        self.conn.execute("UPDATE users SET display_name=? WHERE id=?", (display, user_id))
 
     # ---- stall walls (Hot Lunch theme carvings, shared by everyone) --------------------
     def wall_marks(self) -> list[dict]:

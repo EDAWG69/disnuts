@@ -19,6 +19,7 @@
   var rx = {}, want = {}, wantT = 0, levels = {}, me = null, block = null, html = document.documentElement;
 
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function shown(n) { return D.dn ? D.dn(n) : n; }   // display name (the reaction lists keep logins)
   function myName() { var m = D.me; return m && m.name ? m.name.toLowerCase() : ""; }
   function api(method, path, body) {
     var o = { method: method, credentials: "same-origin", headers: {} };
@@ -36,7 +37,7 @@
       var who = r[e[0]]; if (!who || !who.length) return;
       var on = who.some(function (n) { return n.toLowerCase() === mine; });
       h += '<button type="button" class="rx-c' + (on ? " on" : "") + '" data-rx="' + e[0] + '" aria-pressed="' + on + '" title="' +
-        esc(who.join(", ")) + " · " + e[1] + '">' + e[0] + "<em>" + who.length + "</em></button>";
+        esc(who.map(shown).join(", ")) + " · " + e[1] + '">' + e[0] + "<em>" + who.length + "</em></button>";
     });
     return h;
   }
@@ -163,7 +164,7 @@
   function decorateCard() {
     if (!pmenu || pmenu.hidden || !pmenu.classList.contains("pcard") || pmenu.querySelector(".pc-lv")) return;
     var h = pmenu.querySelector(".pm-h"), s = pmenu.querySelector(".pc-s"); if (!h || !s) return;
-    var name = h.textContent.trim(), lv = levels[name.toLowerCase()] || 1;
+    var name = (h.dataset.login || h.textContent).trim(), lv = levels[name.toLowerCase()] || 1;
     var d = document.createElement("div"); d.className = "pc-lv"; d.textContent = "LVL " + lv;
     s.parentNode.insertBefore(d, s.nextSibling);
   }

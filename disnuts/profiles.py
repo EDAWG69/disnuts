@@ -3,8 +3,13 @@
 A title ("medic", "the driver") and a status line ("back at 9"), shown on your card and in People.
 Kept in their own table so they never touch the users table or the login.
 
+The display name (v1.0.2) is the name everyone sees. It sits on the users row (users.display_name, ''
+= show the login) because it goes wherever the member goes; the login name never changes (it is tied
+to the WireGuard device, invites, passwords, kick / remove-device). Messages, reactions and mentions
+keep pointing at the login, so a rename shows on old messages too.
+
 GET /api/profiles          every member's title + status (members only)
-PUT /api/me/profile        {title?, status?}: yours; "" clears it
+PUT /api/me/profile        {title?, status?, display_name?}: yours; "" clears it
 """
 from __future__ import annotations
 
@@ -15,6 +20,9 @@ from aiohttp import web
 
 TITLE_MAX = 24
 STATUS_MAX = 60
+DISPLAY_MAX = 32
+RENAMES_PER_MINUTE = 5
+_NOT_IN_NAMES = re.compile(r"[@<>]")
 _CTRL = re.compile(r"[\x00-\x1f\x7f​-‏‪-‮⁦-⁩]")
 
 SCHEMA = """
@@ -37,6 +45,47 @@ def clean(value, limit: int, what: str) -> str:
     if len(value) > limit:
         raise ValueError(f"{what} can be at most {limit} characters")
     return value
+
+
+def clean_display(value, db, user) -> str:
+    """The display name rules: 1-32 characters after trimming, no control / invisible characters,
+    no @ < >, and nobody else's login or display name (ignoring case). '' = go back to the login."""
+    from .db import name_key
+    value = clean(value, 10 ** 6, "name")
+    value = "".join(ch for ch in value if not _invisible(ch)).strip()
+    if not value:
+        return ""
+    if len(value) > DISPLAY_MAX:
+        raise ValueError(f"names can be at most {DISPLAY_MAX} characters")
+    if _NOT_IN_NAMES.search(value):
+        raise ValueError("names can't have @, < or >")
+    if not name_key(value):
+        raise ValueError("pick a name with letters or numbers in it")
+    if db.name_clash(value, user["id"]):
+        raise ValueError(f"someone here is already called {value}")
+    return value
+
+
+def _invisible(ch: str) -> bool:
+    import unicodedata
+    return unicodedata.category(ch) in ("Cf", "Cc", "Co", "Cn")
+
+
+class _Renames:
+    """At most RENAMES_PER_MINUTE changes per member in any 60 seconds (memory only)."""
+    def __init__(self):
+        self.times: dict[int, list[float]] = {}
+
+    def wait(self, user_id: int, now: float) -> int:
+        recent = [t for t in self.times.get(user_id, []) if now - t < 60]
+        self.times[user_id] = recent
+        return 0 if len(recent) < RENAMES_PER_MINUTE else int(60 - (now - recent[0])) + 1
+
+    def note(self, user_id: int, now: float):
+        self.times.setdefault(user_id, []).append(now)
+
+
+RENAMES_KEY = web.AppKey("renames", _Renames)
 
 
 def ensure(db):
@@ -85,15 +134,34 @@ async def put_profile(request):
         return web.json_response({"error": "expected JSON"}, status=400)
     if not isinstance(body, dict):
         return web.json_response({"error": "expected JSON"}, status=400)
+    db, user = request.app[DB_KEY], request[USER_KEY]
+    renamed = None
     try:
-        prof = save(request.app[DB_KEY], request[USER_KEY], body.get("title"), body.get("status"))
+        if body.get("display_name") is not None:
+            display = clean_display(body["display_name"], db, user)
+            if display != (db.user(user["id"])["display_name"] or ""):
+                now = time.time()
+                wait = request.app[RENAMES_KEY].wait(user["id"], now)
+                if wait:
+                    return web.json_response({"error": f"that's a lot of renames: try again in {wait} s"}, status=429)
+                renamed = display
+        before = all_profiles(db).get(user["name"], {"title": "", "status": ""})
+        prof = save(db, user, body.get("title"), body.get("status"))
     except ValueError as e:
         return web.json_response({"error": str(e)}, status=400)
     from .server import broadcast_all
-    await broadcast_all(request.app, {"type": "members"})
+    if renamed is not None:
+        db.set_display_name(user["id"], renamed)
+        request.app[RENAMES_KEY].note(user["id"], time.time())
+        # everyone connected redraws that member's name in place (no reload, no refetch)
+        await broadcast_all(request.app, {"type": "rename", "name": user["name"], "display_name": renamed})
+    if (prof["title"], prof["status"]) != (before["title"], before["status"]):
+        await broadcast_all(request.app, {"type": "members"})
+    prof["display_name"] = db.user(user["id"])["display_name"] or ""
     return web.json_response({"profile": prof})
 
 
 def setup(app: web.Application):
+    app[RENAMES_KEY] = _Renames()
     app.router.add_get("/api/profiles", get_profiles)
     app.router.add_put("/api/me/profile", put_profile)

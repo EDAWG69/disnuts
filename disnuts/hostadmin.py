@@ -192,7 +192,8 @@ async def people(request):
     for k in sorted(set(users) | set(devs)):
         u, d = users.get(k), devs.get(k)
         slot = pool.get(u["slot"]) if u and u["slot"] else None
-        out.append({"name": (u or d)["name"], "account": bool(u), "is_admin": bool(u and u["is_admin"]),
+        out.append({"name": (u or d)["name"], "display_name": (u["display_name"] or "") if u else "",
+                    "account": bool(u), "is_admin": bool(u and u["is_admin"]),
                     "has_password": bool(u and u["has_password"]), "device": bool(d or slot),
                     "ip": d["ip"] if d else (slot["ip"] if slot else None),
                     "invited_by": by_id.get(u["invited_by"]) if u and u["invited_by"] else None,

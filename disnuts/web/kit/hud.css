@@ -298,7 +298,10 @@
 [data-theme="hud"] .pmenu { min-width: 200px; padding: 4px 0; color: var(--text); }
 [data-theme="hud"] .pmenu.pcard { width: 248px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 [data-theme="hud"] .pm-h { color: var(--nc, var(--accent)); font: 16px/1.2 var(--mono); letter-spacing: .04em; padding: 6px 12px; border-bottom: 1px solid var(--line); }
-[data-theme="hud"] .pcard .pm-h { padding: 0; border: 0; text-transform: uppercase; letter-spacing: .1em; }
+[data-theme="hud"] .pcard .pm-h { padding: 0; border: 0; text-transform: uppercase; letter-spacing: .1em; overflow-wrap: anywhere; }
+[data-theme="hud"] .pc-l { color: var(--text2); margin-top: 3px; }
+[data-theme="hud"] .mnpick { background: rgba(16, 11, 4, .97); border-color: var(--accent-dim); }
+[data-theme="hud"] .mnpick .mp-h { color: var(--accent); }
 [data-theme="hud"] .pc-top { display: flex; gap: 12px; align-items: flex-start; padding-bottom: 10px; border-bottom: 1px solid var(--accent-dim); }
 [data-theme="hud"] .pc-top .av.xl { width: 64px; height: 76px; font-size: 22px; flex: none; }
 [data-theme="hud"] .pc-s { margin-top: 6px; color: var(--text2); font: 12px/1.35 var(--mono); }

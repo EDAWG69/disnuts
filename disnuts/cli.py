@@ -79,10 +79,11 @@ def cmd_users(args):
     if not users:
         print("No users yet. Make an invite with `disnuts invite`.")
         return
-    print(f"{'name':<24} {'joined':<17} {'password':<9} role")
+    print(f"{'name':<24} {'joined':<17} {'password':<9} {'role':<5} shown as")
     for u in users:
         print(f"{u['name']:<24} {client.fmt_time(u['created_at'], True):<17} "
-              f"{'set' if u['has_password'] else 'NOT SET':<9} {'host' if u['is_admin'] else ''}")
+              f"{'set' if u['has_password'] else 'NOT SET':<9} {'host' if u['is_admin'] else '':<5} "
+              f"{u['display_name'] or ''}".rstrip())
 
 
 def cmd_kick(args):

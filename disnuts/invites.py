@@ -256,7 +256,7 @@ async def create(request):
     lim = _limits(db, u)
     if not lim["can_invite"]:
         return err(lim["reason"], 403)
-    if db.conn.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+    if db.conn.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone() or db.name_clash(name):
         return err(f"{name} is already on this server.", 409)
     if db.conn.execute(f"SELECT 1 FROM invite_links WHERE name=? COLLATE NOCASE AND status IN {OPEN} AND expires_at>?",
                        (name, time.time())).fetchone():

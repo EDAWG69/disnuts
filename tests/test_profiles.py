@@ -8,9 +8,9 @@ async def test_profile_save_and_list(cli):
     r = await cli.get("/api/profiles", headers=bob)
     assert r.status == 200 and (await r.json())["profiles"] == {}
     r = await cli.put("/api/me/profile", json={"title": "  the   medic ", "status": "back at 9"}, headers=alice)
-    assert r.status == 200 and (await r.json())["profile"] == {"title": "the medic", "status": "back at 9"}
+    assert r.status == 200 and (await r.json())["profile"] == {"title": "the medic", "status": "back at 9", "display_name": ""}
     r = await cli.put("/api/me/profile", json={"status": ""}, headers=alice)   # only status changes
-    assert (await r.json())["profile"] == {"title": "the medic", "status": ""}
+    assert (await r.json())["profile"] == {"title": "the medic", "status": "", "display_name": ""}
     got = (await (await cli.get("/api/profiles", headers=bob)).json())["profiles"]
     assert got == {"alice": {"title": "the medic", "status": ""}}
 
@@ -37,4 +37,4 @@ async def test_profile_of_removed_member_is_not_inherited(cli):
     got = (await (await cli.get("/api/profiles", headers=alice)).json())["profiles"]
     assert "bob" not in got and "carol" not in got
     r = await cli.put("/api/me/profile", json={"status": "hi"}, headers=carol)
-    assert (await r.json())["profile"] == {"title": "", "status": "hi"}
+    assert (await r.json())["profile"] == {"title": "", "status": "hi", "display_name": ""}

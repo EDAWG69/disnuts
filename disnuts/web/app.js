@@ -15,6 +15,33 @@ function fmtDay(ts) {
 }
 function fmtDur(s) { s = Math.floor(s); var m = Math.floor(s / 60), r = s % 60; return m + ":" + (r < 10 ? "0" : "") + r; }
 function fmtSize(n) { var u = ["B", "KB", "MB", "GB", "TB"], i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; }
+// @login in a message shows as @Display name (stored by login so renames never break old mentions)
+var MENTION = /(^|[^\w@\/.])@([A-Za-z0-9][A-Za-z0-9_.-]{0,23})/g;
+function msgText(s) {
+  var urls = [], t = linkify(String(s).replace(/\bhttps?:\/\/[^\s<]+/g, function (u) { urls.push(u); return "\u0001" + (urls.length - 1) + "\u0001"; }));
+  t = t.replace(MENTION, function (all, pre, tok) {
+    var tail = /[._-]+$/.exec(tok), login = tail ? tok.slice(0, tail.index) : tok, m = memberBy(login);
+    if (!m && !(ME && nameKey(login) === nameKey(ME.name))) return all;
+    var me = ME && nameKey(login) === nameKey(ME.name);
+    return pre + '<span class="mn' + (me ? " me" : "") + '" data-card="' + esc(m ? m.name : ME.name) + '" role="button" tabindex="0" style="--nc:' + nameColor(login) + '">@' + esc(dn(login)) + "</span>" + (tail ? tail[0] : "");
+  });
+  return t.replace(/\u0001(\d+)\u0001/g, function (_, i) { return linkify(urls[+i]); });
+}
+function shownText(s) {   // the text with @login written as @Display name (copy, edit box, quotes)
+  return String(s || "").replace(MENTION, function (all, pre, tok) {
+    var tail = /[._-]+$/.exec(tok), login = tail ? tok.slice(0, tail.index) : tok;
+    return memberBy(login) || (ME && nameKey(login) === nameKey(ME.name)) ? pre + "@" + dn(login) + (tail ? tail[0] : "") : all;
+  });
+}
+function storedText(s) {   // before sending: @Display name -> @login (longest names first; only real members)
+  var list = members.map(function (m) { return { login: m.name, show: dn(m.name) }; }).filter(function (x) { return x.show !== x.login; });
+  list.sort(function (a, b) { return b.show.length - a.show.length; });
+  list.forEach(function (x) {
+    var re = new RegExp("(^|[^\\w@])@" + x.show.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w])", "gi");
+    s = s.replace(re, function (all, pre) { return pre + "@" + x.login; });
+  });
+  return s;
+}
 function linkify(s) { return esc(s).replace(/\bhttps?:\/\/[^\s<]+/g, function (u) { return '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + "</a>"; }); }
 
 var toastT = null;
@@ -73,9 +100,25 @@ function avClass(name) {
   var i = members.findIndex(function (m) { return m.name.toLowerCase() === String(name).toLowerCase(); });
   return (i < 0 ? name.length : i) % 2 ? "c" : "e";
 }
-function initial(name) { return esc(String(name || "?").charAt(0).toUpperCase()); }
+function initial(name) { return esc(Array.from(dn(name) || "?")[0].toUpperCase()); }
 var AV_COLORS = ["#b3362b", "#2a5fa8", "#3c8a4f", "#b98a2e", "#7a4fa0", "#2a8a8a", "#a85a2a", "#55606a"];
 function memberBy(name) { var k = String(name || "").toLowerCase(); for (var i = 0; i < members.length; i++) if (members[i].name.toLowerCase() === k) return members[i]; return null; }
+// The name everyone sees: the display name (Settings > Profile), else the login. Everything else (messages,
+// voice, reactions, mentions) keeps the login, which never changes, so a rename shows everywhere at once.
+function dn(login) {
+  if (ME && nameKey(login) === nameKey(ME.name)) return ME.display_name || ME.name;
+  var m = memberBy(login); return (m && m.display_name) || String(login || "");
+}
+function onRename(ev) {   // live: {name: login, display_name}
+  var m = memberBy(ev.name); if (m) m.display_name = ev.display_name;
+  var mine = ME && nameKey(ev.name) === nameKey(ME.name);
+  if (mine) { ME.display_name = ev.display_name; showMyName(); }
+  renderMembers(); renderRail(); rerenderMsgs(); renderTiles(); renderMeAv(); renderSetMe();
+  if (mine && !$("setScrim").hidden && setSec === "profile") renderSettings();
+  var pm = $("pmenu"), h = pm.querySelector(".pcard .pm-h");
+  if (!pm.hidden && h && nameKey(h.dataset.login) === nameKey(ev.name)) { var r = pm.getBoundingClientRect(); openPeerMenu(ev.name, r.left, r.top); }
+}
+function showMyName() { $("acctName").textContent = dn(ME.name); $("meName").textContent = dn(ME.name); }
 function avStyle(a, id) {   // inline style for an avatar spec (photo / portrait / colored initials); "" = the default tile
   if (!a) return "";
   if (a.kind === "photo" && a.url) return "background-image:url('" + a.url + "')";
@@ -298,8 +341,7 @@ function logout() {
 var started = false;
 function startApp() {
   $("gate").hidden = true; $("app").hidden = false;
-  $("acctName").textContent = ME.name;
-  $("meName").textContent = ME.name;
+  showMyName();
   renderMeAv();
   $("hostBtn").hidden = !ME.is_admin;
   $("inviteBtn").hidden = false;
@@ -332,7 +374,7 @@ function loadMembers() {
   loadProfiles();
   return api("GET", "/api/members").then(function (j) {
     members = j.members;
-    var me = memberBy(ME && ME.name); if (me) ME.avatar = me.avatar;
+    var me = memberBy(ME && ME.name); if (me) { ME.avatar = me.avatar; ME.display_name = me.display_name; showMyName(); }
     renderMembers(); renderRail(); renderMeAv(); rerenderMsgs();
   }).catch(function () {});
 }
@@ -382,6 +424,7 @@ function connect() {
     else if (m.type === "wall") wallEvent(m);
     else if (m.type === "notice") showNotices([m.notice]);
     else if (m.type === "members") loadMembers();
+    else if (m.type === "rename") onRename(m);
     else if (m.type === "channels") applyChannels(m);
     else if (m.type === "pong") { rtt = Math.round(performance.now() - m.t); updateReadout(); }
     else if (m.type === "hello" || m.type === "version") onServerVersion(m);
@@ -475,12 +518,12 @@ function vuHTML(u) {
   if (u.name === ME.name && deaf) flags += I.headOff;
   if (u.sharing) flags += '<span class="live">LIVE</span>';
   if (S.mutes[nameKey(u.name)] && u.name !== ME.name) flags += '<span class="lm" title="Muted by you">M</span>';
-  var row = '<div class="vu" data-vu="' + esc(u.name) + '"' + (u.name === ME.name ? "" : ' title="' + esc(u.name) + ': card"') + ">" + avHTML(u.name, "", ' data-talkname="' + esc(u.name) + '"') + esc(u.name) + '<span class="flags">' + flags + "</span></div>";
+  var row = '<div class="vu" data-vu="' + esc(u.name) + '"' + (u.name === ME.name ? "" : ' title="' + esc(dn(u.name)) + ': card"') + ">" + avHTML(u.name, "", ' data-talkname="' + esc(u.name) + '"') + '<span class="vu-n">' + esc(dn(u.name)) + "</span>" + '<span class="flags">' + flags + "</span></div>";
   if (u.name === ME.name) return row;
   // their volume and mute-for-me right under the name (same settings as their card; only changes what you hear)
   var k = nameKey(u.name), v = volOf(u.name), mm = !!S.mutes[k];
-  return row + '<div class="vu-ctl' + (mm ? " mm" : "") + '"><input type="range" min="0" max="1" step="0.05" value="' + v + '" data-vuv="' + esc(k) + '" aria-label="Volume for ' + esc(u.name) + ' (only for you)" title="Volume for ' + esc(u.name) + ' (only for you)">' +
-    '<span class="vu-pc">' + Math.round(v * 100) + '%</span><button type="button" class="vu-m' + (mm ? " on" : "") + '" data-vum="' + esc(k) + '" aria-pressed="' + mm + '" title="' + (mm ? "Unmute " : "Mute ") + esc(u.name) + ' for you">' + (mm ? I.spkOff : I.spk) + "</button></div>";
+  return row + '<div class="vu-ctl' + (mm ? " mm" : "") + '"><input type="range" min="0" max="1" step="0.05" value="' + v + '" data-vuv="' + esc(k) + '" aria-label="Volume for ' + esc(dn(u.name)) + ' (only for you)" title="Volume for ' + esc(u.name) + ' (only for you)">' +
+    '<span class="vu-pc">' + Math.round(v * 100) + '%</span><button type="button" class="vu-m' + (mm ? " on" : "") + '" data-vum="' + esc(k) + '" aria-pressed="' + mm + '" title="' + (mm ? "Unmute " : "Mute ") + esc(dn(u.name)) + ' for you">' + (mm ? I.spkOff : I.spk) + "</button></div>";
 }
 function chMore(c) { return canManage(c) ? '<button class="chm" data-chm="' + c.id + '" aria-label="Options for ' + esc(c.name) + '" title="Edit or delete">&#8943;</button>' : ""; }
 function chRow(c) {
@@ -970,11 +1013,11 @@ function clipHTML(c) {
 function msgHTML(m, prev) {
   if (m.deleted) return '<div class="msg gone" data-id="' + m.id + '"><div></div><div class="txt">message deleted</div></div>';
   var cont = prev && !prev.deleted && !m.reply_to && prev.user === m.user && m.created_at - prev.created_at < 300 && fmtDay(prev.created_at) === fmtDay(m.created_at);
-  var body = m.kind === "clip" ? clipHTML(clipInfo(m)) : '<div class="txt">' + linkify(m.text) + (m.edited_at ? ' <span class="ed" title="' + esc(new Date(m.edited_at * 1000).toLocaleString()) + '">(edited)</span>' : "") + "</div>";
+  var body = m.kind === "clip" ? clipHTML(clipInfo(m)) : '<div class="txt">' + msgText(m.text) + (m.edited_at ? ' <span class="ed" title="' + esc(new Date(m.edited_at * 1000).toLocaleString()) + '">(edited)</span>' : "") + "</div>";
   var day = !prev || fmtDay(prev.created_at) !== fmtDay(m.created_at) ? '<div class="day"><span class="lbl">' + esc(fmtDay(m.created_at)) + "</span></div>" : "";
   return day + '<div class="msg' + (cont ? " cont" : "") + '" data-id="' + m.id + '">' + avHTML(m.user) + "<div>" +
     (m.reply_to ? replyQuote(m) : "") +
-    (cont ? "" : '<div class="who"><b style="--nc:' + nameColor(m.user) + '">' + esc(m.user) + "</b><time>" + fmtTime(m.created_at) + "</time></div>") + body + "</div>" + msgActions(m) + "</div>";
+    (cont ? "" : '<div class="who"><b style="--nc:' + nameColor(m.user) + '" data-login="' + esc(m.user) + '">' + esc(dn(m.user)) + "</b><time>" + fmtTime(m.created_at) + "</time></div>") + body + "</div>" + msgActions(m) + "</div>";
 }
 function rerenderMsgs() {   // re-draw without jumping (edits, deletes)
   var el = $("msgs"), near = el.scrollHeight - el.scrollTop - el.clientHeight < 120, top = el.scrollTop;
@@ -1003,7 +1046,7 @@ function scrollEnd() { var el = $("msgs"); el.scrollTop = el.scrollHeight; }
 $("msgs").addEventListener("load", function (e) { if (e.target.tagName === "IMG") scrollEnd(); }, true);
 
 function send() {
-  var v = $("input").value.trim(); if (!v) return;
+  var v = storedText($("input").value.trim()); if (!v) return;
   var body = { channel: cur, text: v };
   pendingSent = { channel: cur, text: v, t: Date.now() };
   if (replyTo && replyTo.channel === cur) body.reply_to = replyTo.id;
@@ -1025,6 +1068,60 @@ $("input").addEventListener("keydown", function (e) {
   else if (e.key === "Escape" && replyTo) { e.stopPropagation(); clearReply(); }
 });
 
+/* ---- @mention picker: type @ and pick someone by the name everyone sees; the message keeps their
+   login (storedText), so a later rename never breaks it. No timers: it only runs while you type. */
+var mnAt = -1, mnSel = 0, mnList = [];
+function mnClose() { $("mnPick").hidden = true; mnAt = -1; mnList = []; $("input").removeAttribute("aria-activedescendant"); }
+function mnUpdate() {
+  var el = $("input"), c = el.selectionStart, before = el.value.slice(0, c), i = before.lastIndexOf("@");
+  if (!ME || i < 0 || (i > 0 && /[\w@]/.test(before.charAt(i - 1)))) return mnClose();
+  var q = before.slice(i + 1), k = q.toLowerCase();
+  if (q.length > 32 || /^\s|\s\s/.test(q)) return mnClose();
+  var hit = function (s) { s = String(s).toLowerCase(); return s.indexOf(k) === 0 || s.indexOf(" " + k) > 0; };
+  var on = {}; online.forEach(function (n) { on[nameKey(n)] = 1; });
+  mnList = members.filter(function (m) { return nameKey(m.name) !== nameKey(ME.name) && (hit(dn(m.name)) || hit(m.name)); })
+    .sort(function (a, b) { return (on[nameKey(b.name)] || 0) - (on[nameKey(a.name)] || 0) || dn(a.name).localeCompare(dn(b.name)); }).slice(0, 6);
+  if (!mnList.length) return mnClose();
+  mnAt = i; mnSel = Math.min(mnSel, mnList.length - 1);
+  mnDraw();
+}
+function mnDraw() {
+  var h = '<div class="mp-h">Mention</div>';
+  mnList.forEach(function (m, j) {
+    var d = dn(m.name);
+    h += '<div class="mp-r' + (j === mnSel ? " on" : "") + '" id="mnOpt' + j + '" role="option" aria-selected="' + (j === mnSel) + '" data-mn="' + j + '">' + avHTML(m.name) +
+      '<span class="mp-n" style="--nc:' + nameColor(m.name) + '">' + esc(d) + "</span>" + (d !== m.name ? '<span class="mp-l">@' + esc(m.name) + "</span>" : "") + "</div>";
+  });
+  var p = $("mnPick"); p.innerHTML = h; p.hidden = false;
+  $("input").setAttribute("aria-activedescendant", "mnOpt" + mnSel);
+}
+function mnPickIt(j) {
+  var m = mnList[j]; if (!m || mnAt < 0) return;
+  var el = $("input"), c = el.selectionStart, ins = "@" + dn(m.name) + " ";
+  el.value = el.value.slice(0, mnAt) + ins + el.value.slice(c).replace(/^ /, "");
+  var pos = mnAt + ins.length; el.setSelectionRange(pos, pos); mnClose(); el.focus();
+}
+$("input").addEventListener("input", function () { mnSel = 0; mnUpdate(); });
+$("input").addEventListener("blur", function () { mnClose(); });
+$("input").addEventListener("click", mnUpdate);
+document.querySelector(".composer").addEventListener("keydown", function (e) {   // capture: before the send / edit-last keys
+  if (e.target.id !== "input" || $("mnPick").hidden) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { mnSel = (mnSel + (e.key === "ArrowDown" ? 1 : mnList.length - 1)) % mnList.length; mnDraw(); }
+  else if (e.key === "Enter" || e.key === "Tab") mnPickIt(mnSel);
+  else if (e.key === "Escape") mnClose();
+  else return;
+  e.preventDefault(); e.stopPropagation();
+}, true);
+$("mnPick").addEventListener("pointerdown", function (e) {
+  var r = e.target.closest("[data-mn]"); e.preventDefault(); if (r) mnPickIt(+r.dataset.mn);
+});
+// a mention in a message opens that person's card
+$("msgs").addEventListener("click", function (e) {
+  var t = e.target.closest(".mn[data-card]"); if (!t) return;
+  var b = t.getBoundingClientRect(); openPeerMenu(t.dataset.card, b.left, b.bottom + 4);
+});
+$("msgs").addEventListener("keydown", function (e) { if ((e.key === "Enter" || e.key === " ") && e.target.classList && e.target.classList.contains("mn")) { e.preventDefault(); e.target.click(); } });
+
 /* ================================================================ MESSAGE ACTIONS: reply, edit, delete, copy
    Delete really deletes on the server (row + clip file) and every window drops it live.
    Edits replace the text; no old versions are kept. */
@@ -1033,11 +1130,11 @@ function mine(m) { return m && ME && nameKey(m.user) === nameKey(ME.name); }
 function canEdit(m) { return m && !m.deleted && m.kind === "text" && mine(m); }
 function canDelete(m) { return m && !m.deleted && (mine(m) || (ME && ME.is_admin)); }
 function msgById(id, ch) { var l = msgsBy[ch || cur] || []; for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i]; return null; }
-function excerpt(m, n) { var t = m.kind === "clip" ? "clip: " + clipInfo(m).name : m.text || ""; return t.length > (n || 80) ? t.slice(0, n || 80) + "…" : t; }
+function excerpt(m, n) { var t = m.kind === "clip" ? "clip: " + clipInfo(m).name : shownText(m.text); return t.length > (n || 80) ? t.slice(0, n || 80) + "…" : t; }
 function replyQuote(m) {
   var o = msgById(m.reply_to, m.channel);
   return '<div class="rq"' + (o ? ' data-jump="' + o.id + '"' : "") + "><span>&#8618;</span>" +
-    (o && !o.deleted ? "<b>" + esc(o.user) + "</b> " + esc(excerpt(o, 90)) : "<i>original message deleted</i>") + "</div>";
+    (o && !o.deleted ? "<b>" + esc(dn(o.user)) + "</b> " + esc(excerpt(o, 90)) : "<i>original message deleted</i>") + "</div>";
 }
 function msgActions(m) {
   var b = '<button data-ma="reply" title="Reply">Reply</button>';
@@ -1050,7 +1147,7 @@ function msgAction(act, m, shift, btn) {
   if (!m) return;
   if (act === "reply") startReply(m);
   else if (act === "edit") startEdit(m);
-  else if (act === "copy") { copyText(m.kind === "clip" ? clipInfo(m).name : m.text, btn || document.createElement("button")); toast("Copied"); }
+  else if (act === "copy") { copyText(m.kind === "clip" ? clipInfo(m).name : shownText(m.text), btn || document.createElement("button")); toast("Copied"); }
   else if (act === "del") deleteMsg(m, shift);
 }
 $("msgs").addEventListener("click", function (e) {
@@ -1064,7 +1161,7 @@ $("msgs").addEventListener("contextmenu", function (e) {
   if (!m || m.deleted || e.target.closest("a, video, audio, textarea") || String(getSelection())) return;   // keep the browser menu for links, media, selected text
   e.preventDefault();
   var pm = $("pmenu"); pm.classList.remove("pcard");
-  pm.innerHTML = '<div class="pm-h">' + esc(m.user) + " · " + esc(fmtTime(m.created_at)) + "</div>" +
+  pm.innerHTML = '<div class="pm-h">' + esc(dn(m.user)) + " · " + esc(fmtTime(m.created_at)) + "</div>" +
     '<button class="pm-b" data-ma="reply">Reply</button>' + (canEdit(m) ? '<button class="pm-b" data-ma="edit">Edit</button>' : "") +
     '<button class="pm-b" data-ma="copy">Copy text</button>' + (canDelete(m) ? '<button class="pm-b danger" data-ma="del">Delete' + (mine(m) ? "" : " (host)") + "</button>" : "") +
     '<div class="pm-n">Shift+click Delete to skip the question.</div>';
@@ -1088,7 +1185,7 @@ function deleteMsg(m, noAsk) {
   if (noAsk) { go(); return; }
   var clip = m.kind === "clip";
   openDlg(clip ? "DELETE CLIP" : "DELETE MESSAGE",
-    "<p>Delete " + (mine(m) ? "your " + (clip ? "clip" : "message") : (clip ? "this clip" : "this message") + " by <b>" + esc(m.user) + "</b>") +
+    "<p>Delete " + (mine(m) ? "your " + (clip ? "clip" : "message") : (clip ? "this clip" : "this message") + " by <b>" + esc(dn(m.user)) + "</b>") +
     "? It's removed from the server for everyone" + (clip ? ", and the file is deleted" : "") + ". This can't be undone.</p>" +
     '<blockquote class="dq">' + esc(excerpt(m, 200)) + "</blockquote>" +
     '<p class="snote">Tip: hold Shift when you click Delete to skip this question.</p>',
@@ -1099,7 +1196,7 @@ function deleteMsg(m, noAsk) {
 function startReply(m) {
   replyTo = m; cancelEdit();
   $("replyBar").hidden = false;
-  $("replyT").innerHTML = "Replying to <b>" + esc(m.user) + "</b> <span>" + esc(excerpt(m, 70)) + "</span>";
+  $("replyT").innerHTML = "Replying to <b>" + esc(dn(m.user)) + "</b> <span>" + esc(excerpt(m, 70)) + "</span>";
   $("input").focus();
 }
 function clearReply() { replyTo = null; $("replyBar").hidden = true; }
@@ -1114,7 +1211,7 @@ function startEdit(m) {
   var box = document.createElement("div"); box.className = "medit";
   box.innerHTML = '<textarea class="in" maxlength="4000" rows="2"></textarea><div class="snote">Enter to save · Esc to cancel · empty to delete</div>';
   txt.replaceWith(box);
-  var ta = box.querySelector("textarea"); ta.value = m.text; ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  var ta = box.querySelector("textarea"); ta.value = shownText(m.text); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
   ta.style.height = Math.min(200, ta.scrollHeight + 2) + "px";
   if (row.getBoundingClientRect().bottom > $("msgs").getBoundingClientRect().bottom) row.scrollIntoView({ block: "end" });
   ta.addEventListener("input", function () { ta.style.height = "auto"; ta.style.height = Math.min(200, ta.scrollHeight + 2) + "px"; });
@@ -1123,7 +1220,7 @@ function startEdit(m) {
     if (e.key === "Escape") { e.preventDefault(); cancelEdit(); $("input").focus(); }
     else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      var v = ta.value.trim();
+      var v = storedText(ta.value.trim());
       if (v === m.text) { cancelEdit(); $("input").focus(); return; }
       if (!v) { cancelEdit(); deleteMsg(m, false); return; }
       ta.disabled = true;
@@ -1140,7 +1237,7 @@ function onEdited(m) {
   if (m.channel !== cur) return;
   if (editing !== null && editing !== m.id) {   // someone else's edit while I'm editing: patch just that row
     var t = $("msgs").querySelector('.msg[data-id="' + m.id + '"] .txt');
-    if (t) t.innerHTML = linkify(m.text) + ' <span class="ed">(edited)</span>';
+    if (t) t.innerHTML = msgText(m.text) + ' <span class="ed">(edited)</span>';
     return;
   }
   if (editing === m.id) editing = null;
@@ -1183,7 +1280,7 @@ function upload(file) {
   }
   var ch = cur, id = "up" + (++uploadSeq);
   var card = document.createElement("div");
-  card.className = "msg"; card.innerHTML = avHTML(ME.name) + '<div><div class="who"><b>' + esc(ME.name) + "</b><time>uploading</time></div>" +
+  card.className = "msg"; card.innerHTML = avHTML(ME.name) + '<div><div class="who"><b>' + esc(dn(ME.name)) + "</b><time>uploading</time></div>" +
     '<div class="upl" id="' + id + '"><div class="r"><span>' + esc(file.name) + '</span><span class="pct">0%</span></div><div class="track"><i></i></div>' +
     '<div class="sub"><span class="st">uploading to the Disnuts server</span><button class="x">Cancel</button></div></div></div>';
   var wrap = document.createElement("div"); wrap.className = "upl-wrap"; wrap.appendChild(card);
@@ -2110,7 +2207,7 @@ function startPeer(rec) {
   pc.onconnectionstatechange = function () {
     dbg(rec.info.name + ": " + pc.connectionState);
     if (pc.connectionState === "connected") tuneSenders(rec);
-    if (pc.connectionState === "failed") { toast("Can't reach " + rec.info.name + " directly. Is the VPN on for both of you?"); pc.restartIce(); }
+    if (pc.connectionState === "failed") { toast("Can't reach " + dn(rec.info.name) + " directly. Is the VPN on for both of you?"); pc.restartIce(); }
     renderTiles();
   };
   pc.addTrack(sendStream.getAudioTracks()[0], sendStream);   // always there, even before (or without) a mic
@@ -2408,7 +2505,7 @@ function renderTiles() {
   if (watchingId === "me" && screenStream) { stream = screenStream; who = "You're sharing"; }
   else if (watchingId && peers.get(watchingId)) {
     var r = peers.get(watchingId); stream = screenOf(r);
-    who = r.info.name + (stream ? " is sharing" : " (waiting for video)");
+    who = dn(r.info.name) + (stream ? " is sharing" : " (waiting for video)");
   }
   var h = "", myMic = micOn && !deaf && micState === "ok";
   var peerStream = watchingId && watchingId !== "me", opened = peerStream && (streamOpen[watchingId] || S.perf.autoOpen);
@@ -2429,11 +2526,11 @@ function renderTiles() {
     if (u.self && voiceState === "reconnecting") st = " · reconnecting";
     var lm = u.rec && S.mutes[nameKey(u.name)];
     h += '<div class="tile" data-tile="' + esc(u.id) + '">' + avHTML(u.name, "big", ' data-talk="' + esc(u.id) + '"') +
-      '<span class="cap' + (u.mic ? "" : " muted") + '">' + esc(u.name) + (u.self ? " (you)" : "") + esc(st) + (lm ? " · muted by you" : "") + flags + "</span>" +
+      '<span class="cap' + (u.mic ? "" : " muted") + '">' + esc(dn(u.name)) + (u.self ? " (you)" : "") + esc(st) + (lm ? " · muted by you" : "") + flags + "</span>" +
       (u.self && u.sharing ? '<span class="qtag own" title="Your share quality">' + esc(shareTag()) + "</span>" : "") +
       (u.sharing && watchingId !== u.id ? '<button class="watch" data-watch="' + esc(u.id) + '">' + (u.self ? "PREVIEW" : "WATCH") + "</button>" : "") +
       (S.adv.statsOverlay && u.rec ? '<span class="stats" data-stats="' + esc(u.id) + '">' + esc(statsText(u.rec)) + "</span>" : "") +
-      (u.rec ? '<input class="vol" type="range" min="0" max="1" step="0.05" value="' + volOf(u.name) + '" data-vol="' + esc(u.id) + '" title="Volume for ' + esc(u.name) + ' (only for you)">' : "") + "</div>";
+      (u.rec ? '<input class="vol" type="range" min="0" max="1" step="0.05" value="' + volOf(u.name) + '" data-vol="' + esc(u.id) + '" title="Volume for ' + esc(dn(u.name)) + ' (only for you)">' : "") + "</div>";
   });
   var t = $("tiles"); t.className = "tiles" + (watchingId ? " sharing" : ""); t.innerHTML = h;
   if (watchingId && !paused) {
@@ -2525,14 +2622,15 @@ function peerStatus(name) {
 function openPeerMenu(name, x, y) {
   if (!name || !ME) return;
   var k = nameKey(name), m = $("pmenu"), you = k === nameKey(ME.name), mem = memberBy(name);
-  var h = '<div class="pc-top">' + avHTML(name, "xl") + '<div><div class="pm-h" style="--nc:' + nameColor(name) + '">' + esc(name) + "</div>" +
+  var h = '<div class="pc-top">' + avHTML(name, "xl") + '<div><div class="pm-h" style="--nc:' + nameColor(name) + '" data-login="' + esc(mem ? mem.name : name) + '">' + esc(dn(name)) + "</div>" +
+    (dn(name) !== (mem ? mem.name : name) ? '<div class="pc-l">@' + esc(mem ? mem.name : name) + "</div>" : "") +
     (profileOf(name).title ? '<div class="pc-t">' + esc(profileOf(name).title) + "</div>" : "") +
     '<div class="pc-s">' + esc(peerStatus(name)) + (mem && mem.is_admin ? ' <span class="tag">HOST</span>' : "") + "</div>" +
     (profileOf(name).status ? '<div class="pc-st">' + esc(profileOf(name).status) + "</div>" : "") + "</div></div>";
   if (you) h += '<div class="pm-n">This is you.</div><button class="btn pc-b" data-pcact="profile">Edit profile</button>';
   else h += '<label class="pm-r">Their volume <input type="range" min="0" max="1" step="0.05" value="' + volOf(name) + '" data-pmv="' + esc(k) + '"><span>' + Math.round(volOf(name) * 100) + '%</span></label>' +
     '<label class="pm-r pm-chk"><span>Mute for me</span><span class="tg"><input type="checkbox" data-pmm="' + esc(k) + '"' + (S.mutes[k] ? " checked" : "") + "><span></span></span></label>" +
-    '<div class="pm-n">Only changes what you hear. ' + esc(name) + " isn't told.</div>";
+    '<div class="pm-n">Only changes what you hear. ' + esc(dn(name)) + " isn't told.</div>";
   m.innerHTML = h; m.classList.add("pcard");
   m.hidden = false;
   m.style.left = Math.max(4, Math.min(x, innerWidth - 260)) + "px"; m.style.top = Math.max(4, Math.min(y, innerHeight - 230)) + "px";
@@ -2634,7 +2732,7 @@ function openSettings(sec) {
   if (sec) setSec = sec;
   $("setScrim").hidden = false; $("acctMenu").hidden = true;
   $("setVer").textContent = "web " + BOOT_WEB.slice(0, 8);
-  refreshDevices().then(function () { if (!$("setScrim").hidden) renderSettings(); });
+  refreshDevices().then(function () { if (!$("setScrim").hidden && setSec === "voice") renderSettings(); });   // only Voice lists devices (a redraw elsewhere would wipe what you are typing)
   renderSettings();
   if (!meterRaf) meterRaf = requestAnimationFrame(meterTick);
 }
@@ -2703,7 +2801,7 @@ function renderSetMe() {
   var b = $("setMe"); if (!b || !ME) return;
   b.classList.toggle("on", setSec === "profile");
   var av = avHTML(ME.name, "", "", ME.avatar || defaultAv(ME.name));
-  if (b.dataset.av !== av + ME.name) { b.innerHTML = av + '<span><span class="sm-n">' + esc(ME.name) + '</span><span class="sm-s">Profile</span></span>'; b.dataset.av = av + ME.name; }
+  if (b.dataset.av !== av + dn(ME.name)) { b.innerHTML = av + '<span><span class="sm-n">' + esc(dn(ME.name)) + '</span><span class="sm-s">Profile</span></span>'; b.dataset.av = av + dn(ME.name); }
 }
 function renderSettings() {
   document.querySelectorAll("#setNav [data-sec]").forEach(function (b) { b.classList.toggle("on", b.dataset.sec === setSec); });
@@ -2804,7 +2902,7 @@ function secVoice() {
   h += '<h3>People</h3><p class="snote">Only changes what you hear. Also: under their name in the voice list, on their card, or right-click their tile.</p><div class="plist">';
   others.forEach(function (m) {
     var k = nameKey(m.name);
-    h += '<div class="prow"><span class="n">' + esc(m.name) + '</span><input type="range" min="0" max="1" step="0.05" value="' + volOf(m.name) + '" data-pv="' + esc(k) + '"><span class="rv">' + Math.round(volOf(m.name) * 100) + "%</span>" +
+    h += '<div class="prow"><span class="n">' + esc(dn(m.name)) + '</span><input type="range" min="0" max="1" step="0.05" value="' + volOf(m.name) + '" data-pv="' + esc(k) + '"><span class="rv">' + Math.round(volOf(m.name) * 100) + "%</span>" +
       '<label class="pm"><input type="checkbox" data-pm="' + esc(k) + '"' + (S.mutes[k] ? " checked" : "") + "> mute</label></div>";
   });
   if (!others.length) h += '<div class="snote">Nobody else here yet.</div>';
@@ -2842,9 +2940,12 @@ function secKeys() {
 function secProfile() {
   var pr = profileOf(ME.name);
   var h = "<h2>Profile</h2>";
-  h += '<div class="prof-top">' + avHTML(ME.name, "xl", ' id="profAv"', ME.avatar || defaultAv(ME.name)) + '<div><div class="prof-n" style="--nc:' + nameColor(ME.name) + '">' + esc(ME.name) + "</div>" +
+  h += '<div class="prof-top">' + avHTML(ME.name, "xl", ' id="profAv"', ME.avatar || defaultAv(ME.name)) + '<div><div class="prof-n" style="--nc:' + nameColor(ME.name) + '">' + esc(dn(ME.name)) + "</div>" +
+    (ME.display_name ? '<div class="pc-l">@' + esc(ME.name) + "</div>" : "") +
     '<div class="snote">' + (pr.title ? esc(pr.title) : "No title yet") + (ME.is_admin ? " · host" : "") + "</div>" + (pr.status ? '<div class="prof-st">' + esc(pr.status) + "</div>" : "") + "</div></div>";
   h += '<form id="profForm" class="sform">' +
+    '<label>Display name<input class="in" name="display_name" maxlength="32" autocomplete="off" spellcheck="false" placeholder="' + esc(ME.name) + '" value="' + esc(ME.display_name || "") + '"></label>' +
+    '<div class="snote">What everyone sees, on old messages too. Change it any time; you still log in as <b class="mono">' + esc(ME.name) + '</b>. Empty shows that.</div>' +
     '<label>Title<input class="in" name="title" maxlength="24" autocomplete="off" spellcheck="false" placeholder="the medic, the driver, the one with snacks" value="' + esc(pr.title) + '"></label>' +
     '<label>Status<input class="in" name="status" maxlength="60" autocomplete="off" placeholder="what are you up to?" value="' + esc(pr.status) + '"></label>' +
     '<div class="gate-err" id="profErr"></div><div><button class="btn accent" type="submit">Save profile</button> <span class="snote">Everyone sees these on your card and in People.</span></div></form>';
@@ -2853,7 +2954,7 @@ function secProfile() {
 }
 function secAccount() {
   var h = "<h2>Account</h2>";
-  h += sRow("Name", '<b class="mono">' + esc(ME.name) + "</b>" + (ME.is_admin ? ' <span class="snote">host</span>' : ""), "Your login name. Your picture, title and status are in Profile.");
+  h += sRow("Name", '<b class="mono">' + esc(ME.name) + "</b>" + (ME.is_admin ? ' <span class="snote">host</span>' : ""), "Your login name. It never changes. Your display name, picture, title and status are in Profile.");
   var nopw = ME.needs_password && !ME.must_change;   // signed in by the app's link, no password yet
   h += '<h3>' + (nopw ? "Set a password" : "Change password") + '</h3>' + (nopw ? '<p class="snote">So you can log in from your phone or another PC with your name and a password.</p>' : "") +
     '<form id="spwForm" class="sform"><input name="name" autocomplete="username" hidden value="' + esc(ME.name) + '">' +
@@ -2935,7 +3036,7 @@ function loadPeopleList() {
       peopleCache[p.name.toLowerCase()] = p;
       var t = [p.is_admin ? "host" : "", p.account ? (p.has_password ? "" : "no password yet") : "invited, not signed up",
         p.invited_by ? "invited by " + p.invited_by : "", p.invited ? "invited " + p.invited : ""].filter(Boolean).join(" · ");
-      return '<div class="urow">' + avHTML(p.name) + '<span class="n">' + esc(p.name) + '</span><span class="s">' + esc(t) + "</span>" +
+      return '<div class="urow">' + avHTML(p.name) + '<span class="n">' + esc(p.display_name || p.name) + (p.display_name ? ' <small class="lg">@' + esc(p.name) + "</small>" : "") + '</span><span class="s">' + esc(t) + "</span>" +
         (p.is_admin ? "" : (p.device && !p.invited_by && !p.account ? '<button class="btn" data-newcode="' + esc(p.name) + '"' + (j.from_host_pc ? "" : " disabled") + ">New link</button>" : "") +
         '<button class="btn danger" data-remove="' + esc(p.name) + '" data-acc="' + (p.account ? 1 : 0) + '"' + (j.from_host_pc ? "" : " disabled") + ">Remove</button>") + "</div>";
     }).join("") || '<div class="urow"><span class="s">Nobody yet.</span></div>';
@@ -2951,7 +3052,7 @@ function hostSlotAction(path, body, btn) {
 function removePerson(name, hasAccount) {
   var p = peopleCache[name.toLowerCase()] || {};
   openDlg("REMOVE " + name.toUpperCase(),
-    "<p>Remove <b>" + esc(name) + "</b>" + (hasAccount ? " and delete their Disnuts account" : "") + "? They're blocked right away, and invite links they sent stop working.</p>" +
+    "<p>Remove <b>" + esc(dn(name)) + "</b>" + (dn(name) !== name ? " (@" + esc(name) + ")" : "") + (hasAccount ? " and delete their Disnuts account" : "") + "? They're blocked right away, and invite links they sent stop working.</p>" +
     (p.invited ? '<label class="pm-r" style="margin-top:10px;font:12px var(--mono)"><input type="checkbox" id="rmAlso"> also remove the ' + p.invited + " " + (p.invited === 1 ? "person" : "people") + " they invited</label>" : "") +
     (hasAccount ? '<label class="pm-r" style="margin-top:10px;font:12px var(--mono)"><input type="checkbox" id="rmKeep"> keep their account (only block their connection)</label>' : ""),
     '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn danger" id="rmGo">Remove</button>');
@@ -3110,8 +3211,12 @@ $("setBody").addEventListener("submit", function (e) {
   if (e.target.id === "profForm") {
     e.preventDefault();
     var pf = e.target; $("profErr").textContent = "";
-    api("PUT", "/api/me/profile", { title: pf.elements.title.value, status: pf.elements.status.value })
-      .then(function (j) { PROFILES[ME.name] = j.profile; toast("Profile saved"); renderMembers(); if (setSec === "profile") renderSettings(); })
+    api("PUT", "/api/me/profile", { display_name: pf.elements.display_name.value, title: pf.elements.title.value, status: pf.elements.status.value })
+      .then(function (j) {
+        var renamed = (j.profile.display_name || "") !== (ME.display_name || "");
+        PROFILES[ME.name] = { title: j.profile.title, status: j.profile.status };
+        if (renamed) onRename({ name: ME.name, display_name: j.profile.display_name || "" });
+        toast("Profile saved"); renderMembers(); if (setSec === "profile") renderSettings(); })
       .catch(function (er) { $("profErr").textContent = er.message; });
     return;
   }
@@ -3192,8 +3297,8 @@ function renderMembers() {
       var st = v ? "in " + vname(peerRoom(v)) + (v.sharing ? " · sharing" : "") : on[k] ? "online" : "offline";
       if (m.is_admin) st += " · host";
       if (profileOf(m.name).status) st += " · " + profileOf(m.name).status;
-      h += '<div class="mem' + (gi ? " off" : "") + (v ? " invoice" : "") + '" data-card="' + esc(m.name) + '" tabindex="0" role="button" title="' + esc(m.name) + ': volume, mute for me">' +
-        avHTML(m.name, "", ' data-talkname="' + esc(m.name) + '"') + '<div><div class="n" style="--nc:' + nameColor(m.name) + '">' + esc(m.name) +
+      h += '<div class="mem' + (gi ? " off" : "") + (v ? " invoice" : "") + '" data-card="' + esc(m.name) + '" tabindex="0" role="button" title="' + esc(dn(m.name)) + ': volume, mute for me">' +
+        avHTML(m.name, "", ' data-talkname="' + esc(m.name) + '"') + '<div><div class="n" style="--nc:' + nameColor(m.name) + '">' + esc(dn(m.name)) +
         (m.name === ME.name ? " (you)" : "") + '</div><div class="s">' + esc(st) + "</div></div>" + (v && !v.mic ? '<span class="mflag" title="Muted">' + I.micOff + "</span>" : "") + "</div>";
     });
   });
@@ -3298,7 +3403,7 @@ function hostTools() {
   api("GET", "/api/admin/users").then(function (j) {
     var h = "<p>People on this server. Reset gives someone a temporary password; kick removes them and ends their logins.</p><div class=\"ulist\">";
     j.users.forEach(function (u) {
-      h += '<div class="urow"><span class="n">' + esc(u.name) + '</span><span class="s">' + (u.is_admin ? "host · " : "") + (u.has_password ? "password set" : "no password yet") + "</span>" +
+      h += '<div class="urow"><span class="n">' + esc(dn(u.name)) + (dn(u.name) !== u.name ? ' <small class="lg">@' + esc(u.name) + "</small>" : "") + '</span><span class="s">' + (u.is_admin ? "host · " : "") + (u.has_password ? "password set" : "no password yet") + "</span>" +
         '<button class="btn" data-reset="' + esc(u.name) + '">Reset pw</button>' +
         (u.name === ME.name ? "" : '<button class="btn danger" data-kick="' + esc(u.name) + '">Kick</button>') + "</div>";
     });
@@ -3590,7 +3695,7 @@ window.__disnuts = {
   // read by kit/hud.js (the HUD look's mic meter and voice card)
   get sharing() { return screenStream ? { fps: screenStream.quality.fps, w: screenStream.quality.w, bitrate: screenStream.quality.bitrate, tag: screenStream.tag } : null; },
   get micOn() { return micOn; }, get deaf() { return deaf; }, get micLevel() { return lastLevel; }, get background() { return bgNow; },
-  fgEvery: fgEvery
+  fgEvery: fgEvery, dn: function (n) { return dn(n); }
 };
 
 boot();

@@ -100,7 +100,7 @@ def me_json(u) -> dict:
     return {"id": u["id"], "name": u["name"], "is_admin": bool(u["is_admin"]),
             "needs_password": (not u["has_password"]) or bool(u["must_change"]),
             "must_change": bool(u["must_change"]), "theme": u["theme"] or "hotlunch",
-            "avatar": parse(u["avatar"])}
+            "avatar": parse(u["avatar"]), "display_name": u["display_name"] or ""}
 
 
 async def _json(request) -> dict:
@@ -304,7 +304,7 @@ async def members(request):
     DB_KEY, _, _ = _keys()
     from .avatars import parse
     return web.json_response({"members": [{"id": m["id"], "name": m["name"], "is_admin": bool(m["is_admin"]),
-                                           "avatar": parse(m["avatar"])}
+                                           "avatar": parse(m["avatar"]), "display_name": m["display_name"] or ""}
                                           for m in request.app[DB_KEY].members()]})
 
 
