@@ -1,0 +1,101 @@
+{
+  "root": "feat/create-channels (before)",
+  "cores": 20,
+  "seconds": 20.0,
+  "scenarios": {
+    "idle": {
+      "A": {
+        "core_pct": 6.4,
+        "taskmgr_pct": 0.32,
+        "mb": 374
+      },
+      "B": {
+        "core_pct": 5.9,
+        "taskmgr_pct": 0.3,
+        "mb": 379
+      },
+      "server": {
+        "core_pct": 0.0,
+        "taskmgr_pct": 0.0,
+        "mb": 39
+      },
+      "note": ""
+    },
+    "voice": {
+      "A": {
+        "core_pct": 33.7,
+        "taskmgr_pct": 1.68,
+        "mb": 411
+      },
+      "B": {
+        "core_pct": 28.2,
+        "taskmgr_pct": 1.41,
+        "mb": 422
+      },
+      "server": {
+        "core_pct": 0.0,
+        "taskmgr_pct": 0.0,
+        "mb": 39
+      },
+      "note": "fake mics, both connected"
+    },
+    "watch": {
+      "A": {
+        "core_pct": 48.9,
+        "taskmgr_pct": 2.45,
+        "mb": 497
+      },
+      "B": {
+        "core_pct": 75.1,
+        "taskmgr_pct": 3.75,
+        "mb": 544
+      },
+      "server": {
+        "core_pct": 0.0,
+        "taskmgr_pct": 0.0,
+        "mb": 39
+      },
+      "note": "A watching 480x270 / B sends 1920x1080@20"
+    },
+    "unfocused": {
+      "A": {
+        "core_pct": 54.1,
+        "taskmgr_pct": 2.71,
+        "mb": 500
+      },
+      "B": {
+        "core_pct": 98.7,
+        "taskmgr_pct": 4.94,
+        "mb": 680
+      },
+      "server": {
+        "core_pct": 0.1,
+        "taskmgr_pct": 0.0,
+        "mb": 39
+      },
+      "note": "A unfocused"
+    },
+    "minimised": {
+      "A": {
+        "core_pct": 40.7,
+        "taskmgr_pct": 2.04,
+        "mb": 487
+      },
+      "B": {
+        "core_pct": 81.2,
+        "taskmgr_pct": 4.06,
+        "mb": 569
+      },
+      "server": {
+        "core_pct": 0.1,
+        "taskmgr_pct": 0.0,
+        "mb": 39
+      },
+      "note": "A visibilityState=hidden (simulated; real minimise also gets Chrome's throttling)"
+    }
+  },
+  "hw": [
+    "video/H264 encode powerEfficient=false",
+    "video/VP8 encode powerEfficient=false"
+  ]
+}
