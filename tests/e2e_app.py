@@ -7,8 +7,9 @@ sign up, log out / log in, chat both ways, clip upload + inline video, voice cal
 between the two (fake mic), screen share, settings (devices, push to talk, keybinds, sounds,
 stats, saved on the server), a blocked mic that is granted later, reconnecting after a server
 restart (voice rejoins by itself, reconnecting -> server down banner), the web hotfix "reload" prompt, the HUD look
-and Settings > Display > Classic look, the people card (their volume, mute for me), the Volume block, Leave your mark,
-a synced stall-wall carving, the old-link "set a password" flow, the login rate limit,
+and Settings > Display > Classic look, the people card (their volume, mute for me), the Volume block, the voice-list
+volume / mute, Profile (your chip; title + status) apart from Account, the stream viewer's zoom / fit / fill / resize,
+Create channel, Leave your mark hidden in 1.0, the old-link "set a password" flow, the login rate limit,
 log out of all devices, and a phone-sized layout.
 """
 from __future__ import annotations
@@ -136,8 +137,11 @@ def main():
             expect(pa.locator("#meAv.pic")).to_be_visible()        # a Mixamo portrait by default
             pa.screenshot(path=str(shots / "01-after-signup.png"))
 
+            expect(pa.locator("#srvName")).to_have_text("alice's server")   # named after the host until renamed
             step("log out and back in with name + password")
-            pb.click("#acctBtn"); pb.click("#logoutBtn")
+            pb.click("#acctBtn"); expect(pb.locator("#setScrim")).to_be_visible()     # your chip opens your Profile
+            expect(pb.locator("#setBody h2")).to_have_text("Profile")
+            pb.click("#setNav [data-sec=account]"); pb.click("#sLogout")
             expect(pb.locator("#loginForm")).to_be_visible(timeout=10000)
             pb.fill("#loginForm [name=name]", "Bob"); pb.fill("#loginForm [name=password]", PW)
             pb.click("#loginForm .go")
@@ -234,6 +238,26 @@ def main():
             try:
                 wait_js(pb, "document.querySelector('#screenTile video') && document.querySelector('#screenTile video').videoWidth > 0", 15000)
                 step("  B is watching A's screen")
+                step("  the viewer scales: zoom in / out, fill / fit, drag the bottom edge, fullscreen")
+                pb.click("#screenTile [data-vz='1']"); pb.click("#screenTile [data-vz='1']")
+                expect(pb.locator("#vzPc")).to_have_text("150%")
+                assert "scale(1.5)" in pb.evaluate("document.querySelector('#screenTile video').style.transform")
+                pb.click("#screenTile [data-vz='-1']"); pb.click("#screenTile [data-vz='-1']")
+                expect(pb.locator("#vzPc")).to_have_text("100%")
+                pb.click("#screenTile [data-vfill]")
+                assert pb.evaluate("getComputedStyle(document.querySelector('#screenTile video')).objectFit") == "cover"
+                pb.click("#screenTile [data-vfill]")
+                assert pb.evaluate("getComputedStyle(document.querySelector('#screenTile video')).objectFit") == "contain"
+                g = pb.locator("#screenGrip").bounding_box()
+                h0 = pb.evaluate("document.getElementById('screenTile').getBoundingClientRect().height")
+                pb.mouse.move(g["x"] + g["width"] / 2, g["y"] + 4); pb.mouse.down()
+                pb.mouse.move(g["x"] + g["width"] / 2, g["y"] + 64, steps=6); pb.mouse.up()
+                h1 = pb.evaluate("document.getElementById('screenTile').getBoundingClientRect().height")
+                assert h1 > h0 + 40, (h0, h1)
+                pb.click("#screenTile [data-vfull]")
+                wait_js(pb, "document.fullscreenElement && document.fullscreenElement.id === 'tiles'", 5000)
+                pb.screenshot(path=str(shots / "03b-viewer-fullscreen.png"))
+                pb.evaluate("document.exitFullscreen()"); wait_js(pb, "!document.fullscreenElement", 5000)
             except Exception as e:
                 step(f"  screen share video not seen in headless Chromium ({e.__class__.__name__}); voice still verified")
             pa.screenshot(path=str(shots / "02-voice.png")); pb.screenshot(path=str(shots / "03-voice-viewer.png"))
@@ -414,18 +438,47 @@ def main():
             wait_js(pa, "!window.__disnuts.settings.mutes.bob && window.__disnuts.settings.volumes.bob === 1", 5000)
             pa.keyboard.press("Escape"); expect(pa.locator("#pmenu")).to_be_hidden()
 
-            step("Leave your mark: the tool pop-up, a mark on the wall; the other person sees it")
-            expect(pa.locator("#carveTg")).to_contain_text("Leave your mark")
-            pa.click("#carveTg")
-            expect(pa.locator("#wallbar")).to_be_visible(); expect(pa.locator("#wallbar")).to_contain_text("Pocket knife")
-            expect(pa.locator("#wallbar")).to_contain_text("Sharpie")
-            box = pa.locator("#msgs").bounding_box()
-            x, y = box["x"] + 4, box["y"] + 40
-            pa.mouse.move(x, y); pa.mouse.down(); pa.mouse.move(x + 2, y + 80, steps=8); pa.mouse.up()
-            wait_js(pb, "window.__disnuts.wallCount() === 1", 10000)
-            pa.click("#wDone")
-            pa.screenshot(path=str(shots / "20-carved.png"))
-            pb.screenshot(path=str(shots / "21-carved-other.png"))
+            step("Leave your mark is hidden in 1.0: no button, no pop-up, no keybind")
+            expect(pa.locator("#carveTg")).to_be_hidden(); expect(pa.locator("#wallbar")).to_be_hidden()
+            expect(pa.locator("#wallCanvas")).to_be_hidden()
+            pa.keyboard.press("Control+Comma"); pa.click("#setNav [data-sec=keys]")
+            expect(pa.locator("#setBody")).not_to_contain_text("Leave your mark"); pa.keyboard.press("Escape")
+
+            step("voice list: their volume and mute-for-me right under their name (same settings as the card)")
+            row = pa.locator("#chs .vu-ctl [data-vuv=bob]")
+            expect(row).to_be_visible(); expect(pa.locator("#chs .vu-ctl [data-vuv=alice]")).to_have_count(0)
+            row.fill("0.3")
+            wait_js(pa, "window.__disnuts.settings.volumes.bob === 0.3 && window.__disnuts.volumes.every(v => Math.abs(v - 0.3) < 0.01)", 8000)
+            pa.click("#chs [data-vum=bob]")
+            wait_js(pa, "window.__disnuts.settings.mutes.bob === true", 5000)
+            expect(pa.locator("#chs [data-vum=bob]")).to_have_attribute("aria-pressed", "true")
+            pa.click("#memList [data-card=bob]"); expect(pa.locator("#pmenu [data-pmm=bob]")).to_be_checked()
+            expect(pa.locator("#pmenu")).not_to_contain_text("Copy username"); pa.keyboard.press("Escape")
+            pa.screenshot(path=str(shots / "12-voice-list-volume.png"))
+            pa.click("#chs [data-vum=bob]"); pa.locator("#chs [data-vuv=bob]").fill("1")
+            wait_js(pa, "!window.__disnuts.settings.mutes.bob && window.__disnuts.settings.volumes.bob === 1", 5000)
+
+            step("profile: your chip opens Profile (picture, title, status), apart from Account; others see it")
+            pa.click("#acctBtn"); expect(pa.locator("#setBody h2")).to_have_text("Profile")
+            expect(pa.locator("#setScrim .set")).to_have_js_property("offsetWidth", pa.evaluate("innerWidth"))   # fills the window
+            pa.fill("#profForm [name=title]", "the medic"); pa.fill("#profForm [name=status]", "back at 9")
+            pa.click("#profForm button[type=submit]")
+            expect(pa.locator("#toast")).to_contain_text("Profile saved", timeout=5000)
+            expect(pb.locator("#memList [data-card=alice]")).to_contain_text("back at 9", timeout=8000)
+            pb.click("#memList [data-card=alice]"); expect(pb.locator("#pmenu")).to_contain_text("the medic")
+            pb.keyboard.press("Escape")
+            pa.click("#setNav [data-sec=account]"); expect(pa.locator("#accAv")).to_have_count(0)
+            expect(pa.locator("#setMe")).to_contain_text("alice"); pa.click("#setMe")
+            expect(pa.locator("#accAv")).to_be_visible()
+            pa.screenshot(path=str(shots / "13-profile.png"))
+            pa.keyboard.press("Escape")
+
+            step("create channel: a visible Create channel row; the new channel opens")
+            pa.click("#newChBtn"); expect(pa.locator("#dlgT")).to_have_text("CREATE CHANNEL")
+            pa.fill("#chForm [name=name]", "loadouts"); pa.click("#chGo")
+            expect(pa.locator("#chName")).to_have_text("# loadouts", timeout=8000)
+            expect(pb.locator("[data-ch=loadouts]")).to_be_visible(timeout=8000)
+            pa.click("[data-ch=general]")
 
             step("host tools (server menu): invite + reset password")
             pa.click("#srvMenuBtn"); pa.click("#hostBtn")
@@ -454,6 +507,20 @@ def main():
             pa.screenshot(path=str(shots / "47-host-people.png"))
             pa.keyboard.press("Escape")
             pb.keyboard.press("Control+Comma"); expect(pb.locator("#setNav [data-sec=host]")).to_be_hidden(); pb.keyboard.press("Escape")
+
+            step("the Disnuts app's one-time link (#t=) signs a no-password user straight in (password optional)")
+            post("/api/join", {"code": invite(), "name": "deskuser"})
+            out = subprocess.run(cmd + ["hangout", "--for", "deskuser"], env=env, capture_output=True, text=True, encoding="utf-8").stdout
+            tcode = re.search(r"#t=(\S+)", out).group(1)
+            T = mk(viewport={"width": 1200, "height": 800}, bypass_csp=True); pt = T.new_page()
+            pt.goto(base + "/#t=" + tcode)
+            expect(pt.locator("#app")).to_be_visible(timeout=10000); expect(pt.locator("#gate")).to_be_hidden()
+            assert "#t=" not in pt.url
+            pt.keyboard.press("Control+Comma"); pt.click("#setNav [data-sec=account]")
+            expect(pt.locator("#setBody")).to_contain_text("Set a password"); expect(pt.locator("#spwForm [name=old]")).to_have_count(0)
+            pt.fill("#spwForm [name=pw]", "desk user pw"); pt.fill("#spwForm [name=pw2]", "desk user pw"); pt.click("#spwForm button[type=submit]")
+            expect(pt.locator("#setBody")).to_contain_text("Change password", timeout=8000)
+            T.close()
 
             step("old #k= link user (no password yet) is asked to pick one")
             tok = post("/api/join", {"code": invite(), "name": "oldtimer"})["token"]

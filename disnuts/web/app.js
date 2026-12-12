@@ -37,6 +37,7 @@ function api(method, path, body, headers) {
 
 /* ---------------------------------------------------------------- icons (from the approved mockup) */
 var I = {
+  spkOff: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 6h3l4-3v10l-4-3H2z"/><path d="M11 6l4 4M15 6l-4 4"/></svg>',
   spk: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 6h3l4-3v10l-4-3H2z"/><path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/></svg>',
   mic: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="1.5" width="5" height="8"/><path d="M3 8a5 5 0 0 0 10 0M8 13v2"/></svg>',
   micOff: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="1.5" width="5" height="8"/><path d="M3 8a5 5 0 0 0 10 0M8 13v2M2 2l12 12"/></svg>',
@@ -236,8 +237,14 @@ $("pwForm").addEventListener("submit", function (e) {
     .then(function () { busy(f, false); });
 });
 
+var viaAppLink = false;   // signed in by the Disnuts app's one-time link (#t=): this PC already has your login
 function afterLogin(me) {
   ME = me;
+  if (me.needs_password && !me.must_change && viaAppLink) {   // sign straight in; a password is optional (Settings > Account)
+    startApp();
+    setTimeout(function () { toast("Signed in. Want to log in from your phone too? Set a password in Settings > Account."); }, 1500);
+    return;
+  }
   if (me.needs_password) {
     showGate("password", me.must_change ? "The host reset your password. Pick a new one." :
       "Welcome back, " + me.name + ". Pick a password so you can log in from any device (phone too).");
@@ -261,6 +268,7 @@ function boot() {
   });
   if (t) steps = steps.then(function () {
     return api("POST", "/api/session/code", { code: decodeURIComponent(t[1]) })
+      .then(function (j) { viaAppLink = true; return j; })
       .catch(function (e) { toast("Login link: " + e.message); });
   });
   steps.then(function () { return api("GET", "/api/me"); })
@@ -315,7 +323,13 @@ function startApp() {
   if (rj && Date.now() - rj < 180000) { dbg("rejoining voice after a restart"); setTimeout(joinVoice, 300); }
 }
 
+var PROFILES = {};
+function profileOf(name) { return PROFILES[name] || { title: "", status: "" }; }
+function loadProfiles() {
+  return api("GET", "/api/profiles").then(function (j) { PROFILES = j.profiles || {}; renderMembers(); if (!$("setScrim").hidden && setSec === "profile") renderSettings(); }).catch(function () {});
+}
 function loadMembers() {
+  loadProfiles();
   return api("GET", "/api/members").then(function (j) {
     members = j.members;
     var me = memberBy(ME && ME.name); if (me) ME.avatar = me.avatar;
@@ -439,7 +453,12 @@ function vuHTML(u) {
   if (u.name === ME.name && deaf) flags += I.headOff;
   if (u.sharing) flags += '<span class="live">LIVE</span>';
   if (S.mutes[nameKey(u.name)] && u.name !== ME.name) flags += '<span class="lm" title="Muted by you">M</span>';
-  return '<div class="vu" data-vu="' + esc(u.name) + '"' + (u.name === ME.name ? "" : ' title="Volume / mute for you"') + ">" + avHTML(u.name, "", ' data-talkname="' + esc(u.name) + '"') + esc(u.name) + '<span class="flags">' + flags + "</span></div>";
+  var row = '<div class="vu" data-vu="' + esc(u.name) + '"' + (u.name === ME.name ? "" : ' title="' + esc(u.name) + ': card"') + ">" + avHTML(u.name, "", ' data-talkname="' + esc(u.name) + '"') + esc(u.name) + '<span class="flags">' + flags + "</span></div>";
+  if (u.name === ME.name) return row;
+  // their volume and mute-for-me right under the name (same settings as their card; only changes what you hear)
+  var k = nameKey(u.name), v = volOf(u.name), mm = !!S.mutes[k];
+  return row + '<div class="vu-ctl' + (mm ? " mm" : "") + '"><input type="range" min="0" max="1" step="0.05" value="' + v + '" data-vuv="' + esc(k) + '" aria-label="Volume for ' + esc(u.name) + ' (only for you)" title="Volume for ' + esc(u.name) + ' (only for you)">' +
+    '<span class="vu-pc">' + Math.round(v * 100) + '%</span><button type="button" class="vu-m' + (mm ? " on" : "") + '" data-vum="' + esc(k) + '" aria-pressed="' + mm + '" title="' + (mm ? "Unmute " : "Mute ") + esc(u.name) + ' for you">' + (mm ? I.spkOff : I.spk) + "</button></div>";
 }
 function chMore(c) { return canManage(c) ? '<button class="chm" data-chm="' + c.id + '" aria-label="Options for ' + esc(c.name) + '" title="Edit or delete">&#8943;</button>' : ""; }
 function chRow(c) {
@@ -456,7 +475,10 @@ function grpHead(label, kind, cat) {
   var add = canCreate ? '<button class="gadd" data-new="' + kind + '"' + (cat ? ' data-cat="' + cat + '"' : "") + ' aria-label="Create ' + kind + ' channel" title="Create ' + kind + ' channel">+</button>' : "";
   return '<div class="grp"><span class="lbl">' + label + "</span>" + add + "</div>";
 }
+var railHold = false, railLater = false;   // don't redraw the list under a volume slider you're dragging
 function renderRail() {
+  if (railHold) { railLater = true; return; }
+  railLater = false;
   var h = "", loose = CHS.filter(function (c) { return !c.category_id; });
   h += grpHead("Text", "text");
   loose.filter(function (c) { return c.kind === "text"; }).forEach(function (c) { h += chRow(c); });
@@ -468,7 +490,8 @@ function renderRail() {
       (canManage(cat) ? '<button class="gadd" data-catm="' + cat.id + '" aria-label="Options for ' + esc(cat.name) + '" title="Rename, move or delete">&#8943;</button>' : "") + "</span></div>";
     CHS.filter(function (c) { return c.category_id === cat.id; }).forEach(function (c) { h += chRow(c); });
   });
-  if (canCreate) h += '<button class="ch add" data-newcat="1"><span class="ico">+</span><span class="nm">Create category</span></button>';
+  if (canCreate) h += '<button class="ch add" data-new="text" id="newChBtn"><span class="ico">+</span><span class="nm">Create channel</span></button>' +
+    '<button class="ch add" data-newcat="1"><span class="ico">+</span><span class="nm">Create category</span></button>';
   // someone in a voice room this app doesn't know yet: still show them
   var known = voiceRooms(), stray = CHS.length ? voiceRoster.filter(function (p) { return known.indexOf(peerRoom(p)) < 0; }) : voiceRoster;
   if (stray.length) h += '<div class="vusers">' + stray.map(vuHTML).join("") + "</div>";
@@ -478,7 +501,17 @@ function renderRail() {
   $("srvBtn").hidden = !(ME && ME.is_admin);
   document.documentElement.classList.toggle("in-voice", voiceRoster.length > 0);
 }
+$("chs").addEventListener("pointerdown", function (e) { if (e.target.dataset && e.target.dataset.vuv !== undefined) railHold = true; });
+window.addEventListener("pointerup", function () { if (railHold) { railHold = false; if (railLater) renderRail(); } });
+$("chs").addEventListener("input", function (e) {
+  var k = e.target.dataset.vuv; if (k === undefined) return;
+  S.volumes[k] = +e.target.value; e.target.nextElementSibling.textContent = Math.round(e.target.value * 100) + "%";
+  saveSettings(); applyAllPeerAudio();
+});
 $("chs").addEventListener("click", function (e) {
+  var mb = e.target.closest("[data-vum]");
+  if (mb) { var mk = mb.dataset.vum; if (S.mutes[mk]) delete S.mutes[mk]; else S.mutes[mk] = true; saveSettings(); applyAllPeerAudio(); renderTiles(); renderRail(); return; }
+  if (e.target.closest(".vu-ctl")) return;
   var vu = e.target.closest("[data-vu]");
   if (vu) { var r = vu.getBoundingClientRect(); openPeerMenu(vu.dataset.vu, r.right + 4, r.top); return; }
   var b = e.target.closest("button"); if (!b) return;
@@ -1199,8 +1232,8 @@ var ACTIONS = [   // [id, label, default combo]. Every app shortcut lives here a
   ["chPrev", "Previous channel", "Alt+ArrowUp"],
   ["chNext", "Next channel", "Alt+ArrowDown"],
   ["unreadNext", "Next unread channel", "Alt+Shift+ArrowDown"],
-  ["markRead", "Mark all channels read", "Shift+Escape"],
-  ["carve", "Leave your mark (stall walls)", ""]
+  ["markRead", "Mark all channels read", "Shift+Escape"]
+  // "carve" (Leave your mark) comes back with the stall walls after 1.0
 ];
 for (var ci = 1; ci <= 9; ci++) ACTIONS.push(["ch" + ci, "Jump to channel " + ci, "Alt+Digit" + ci]);
 var SFX_EVENTS = [
@@ -1423,7 +1456,7 @@ function runAction(id) {
     toast("No unread channels");
   }
   else if (id === "markRead") { Object.keys(unread).forEach(function (k) { unread[k] = false; }); renderRail(); toast("All channels marked read"); }
-  else if (id === "carve") $("carveTg").click();
+  else if (id === "carve") { if (WALL_UI) $("carveTg").click(); }
   else if (/^ch\d$/.test(id)) { var n = +id.slice(2) - 1; if (channelList[n]) switchCh(channelList[n]); }
 }
 document.addEventListener("keydown", function (e) {
@@ -1616,7 +1649,6 @@ var peers = new Map(), watchingId = null, voiceStart = 0, clockTimer = null;
 var vRetry = 0, vRetryTimer = null, vLastMsg = 0;
 var screenVideo = document.createElement("video");
 screenVideo.autoplay = true; screenVideo.playsInline = true; screenVideo.muted = true;
-screenVideo.addEventListener("dblclick", fullscreen);
 // Streams: shown small (5 fps preview) until opened; opened = full quality; pinned = keeps playing in the background.
 var streamOpen = {}, streamPinned = {}, streamClosed = {}, videoRetry = 0, videoRetryT = null, hwH264 = null;
 // A decoder or GPU hiccup must never take the app down: keep a still of the last frame, retry quietly.
@@ -2185,11 +2217,35 @@ function screenOf(rec) {
   var found = s || Array.from(rec.streams.values()).find(function (st) { return st.getVideoTracks().length; });
   return found && found.getVideoTracks().some(function (t) { return t.readyState === "live"; }) ? found : null;
 }
-function fullscreen() {
-  var v = screenVideo;
+function fullscreen() {   // the whole viewer goes fullscreen, so zoom and fit / fill still work there
+  var v = $("tiles");   // the tiles box stays put while its contents redraw, so fullscreen survives a redraw
   if (document.fullscreenElement) document.exitFullscreen();
-  else if (v.requestFullscreen) v.requestFullscreen(); else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+  else if (v.requestFullscreen) v.requestFullscreen(); else if (screenVideo.webkitEnterFullscreen) screenVideo.webkitEnterFullscreen();
 }
+/* stream viewer size: drag its bottom edge, zoom (buttons or Ctrl + wheel, drag to look around), fit / fill. Kept on this PC. */
+var VIEW = { h: 0, fill: false, z: 1, x: 0, y: 0 };
+try { var vw0 = JSON.parse(localStorage.getItem("disnuts-viewer") || "{}"); VIEW.h = +vw0.h || 0; VIEW.fill = !!vw0.fill; } catch (_) {}
+function saveView() { try { localStorage.setItem("disnuts-viewer", JSON.stringify({ h: VIEW.h, fill: VIEW.fill })); } catch (_) {} }
+function viewBtns() {
+  return '<span class="vbtns"><button class="watch" data-vz="-1" title="Zoom out" aria-label="Zoom out">&minus;</button><span class="vz" id="vzPc">' + Math.round(VIEW.z * 100) + '%</span>' +
+    '<button class="watch" data-vz="1" title="Zoom in (Ctrl + wheel)" aria-label="Zoom in">+</button>' +
+    '<button class="watch" data-vfill="1" title="' + (VIEW.fill ? "Show the whole picture" : "Fill the viewer (crops the edges)") + '">' + (VIEW.fill ? "FIT" : "FILL") + "</button>" +
+    '<button class="watch" data-vfull="1" title="Fullscreen (double-click)">' + (document.fullscreenElement ? "EXIT FULL" : "FULLSCREEN") + "</button></span>";
+}
+function applyView() {
+  var t = $("screenTile"); if (!t) return;
+  if (VIEW.h && !document.fullscreenElement) { var hh = Math.max(160, Math.min(VIEW.h, innerHeight - 160)); t.style.height = hh + "px"; t.classList.add("sized"); }
+  t.classList.toggle("fill", VIEW.fill); t.classList.toggle("zoomed", VIEW.z > 1);
+  var lim = (VIEW.z - 1) / (2 * VIEW.z) * 100;   // keep the picture covering the viewer while you look around
+  VIEW.x = Math.max(-lim, Math.min(lim, VIEW.x)); VIEW.y = Math.max(-lim, Math.min(lim, VIEW.y));
+  screenVideo.style.transform = VIEW.z > 1 ? "scale(" + VIEW.z + ") translate(" + VIEW.x.toFixed(2) + "%," + VIEW.y.toFixed(2) + "%)" : "";
+  var pc = $("vzPc"); if (pc) pc.textContent = Math.round(VIEW.z * 100) + "%";
+}
+function zoomView(d) { VIEW.z = Math.max(1, Math.min(4, Math.round((VIEW.z + d * 0.25) * 100) / 100)); if (VIEW.z === 1) { VIEW.x = 0; VIEW.y = 0; } applyView(); }
+document.addEventListener("fullscreenchange", function () {
+  var b = document.querySelector("[data-vfull]"); if (b) b.textContent = document.fullscreenElement ? "EXIT FULL" : "FULLSCREEN";
+  if ($("screenTile")) { $("screenTile").style.height = ""; applyView(); }
+});
 
 function renderTiles() {
   if (!inVoice) return;
@@ -2208,7 +2264,8 @@ function renderTiles() {
     (peerStream && !opened ? " · preview" : "") + "</span>" +
     '<span class="sbtns">' + (peerStream && !opened ? '<button class="watch" data-open="' + esc(watchingId) + '">WATCH STREAM</button>' : "") +
     (peerStream ? '<button class="watch' + (streamPinned[watchingId] ? " on" : "") + '" data-pin="' + esc(watchingId) + '" title="Keep playing while Disnuts is in the background">' + (streamPinned[watchingId] ? "PINNED" : "PIN") + "</button>" : "") +
-    '<button class="watch" data-closestream="' + esc(watchingId) + '" title="Stop watching">CLOSE</button></span></div>';
+    '<button class="watch" data-closestream="' + esc(watchingId) + '" title="Stop watching">CLOSE</button></span>' + viewBtns() +
+    '<span class="sgrip" id="screenGrip" title="Drag to resize" aria-hidden="true"></span></div>';
   var rows = [{ id: "me", name: ME.name, mic: myMic, sharing: !!screenStream, self: true }];
   peers.forEach(function (rec) { rows.push({ id: rec.id, name: rec.info.name, mic: rec.info.mic, sharing: rec.info.sharing, rec: rec, st: rec.pc ? rec.pc.connectionState : "new" }); });
   rows.forEach(function (u) {
@@ -2234,7 +2291,8 @@ function renderTiles() {
     if (watchingId && lastStill) $("screenTile").style.backgroundImage = lastStill;
     screenVideo.srcObject = null;
   }
-  if (!watchingId) lastStill = "";
+  if (!watchingId) { lastStill = ""; VIEW.z = 1; VIEW.x = VIEW.y = 0; screenVideo.style.transform = ""; }
+  applyView();
   syncWants();
   updateReadout();
 }
@@ -2242,11 +2300,31 @@ $("tiles").addEventListener("click", function (e) {
   var b = e.target.closest("[data-watch]");
   if (b) { watchingId = b.dataset.watch; delete streamClosed[watchingId]; if (watchingId !== "me") streamOpen[watchingId] = true; lastStill = ""; renderTiles(); return; }
   b = e.target.closest("[data-open]"); if (b) { streamOpen[b.dataset.open] = true; renderTiles(); return; }
+  b = e.target.closest("[data-vz]"); if (b) { zoomView(+b.dataset.vz); return; }
+  b = e.target.closest("[data-vfill]"); if (b) { VIEW.fill = !VIEW.fill; saveView(); renderTiles(); return; }
+  b = e.target.closest("[data-vfull]"); if (b) { fullscreen(); return; }
   b = e.target.closest("[data-pin]"); if (b) { var id = b.dataset.pin; if (streamPinned[id]) delete streamPinned[id]; else streamPinned[id] = true; renderTiles(); return; }
   b = e.target.closest("[data-closestream]");
   if (b) { var c = b.dataset.closestream; if (c !== "me") streamClosed[c] = true; delete streamOpen[c]; delete streamPinned[c]; watchingId = null; lastStill = ""; renderTiles(); }
 });
-$("tiles").addEventListener("dblclick", function (e) { if (e.target.closest("#screenTile")) fullscreen(); });
+$("tiles").addEventListener("dblclick", function (e) { if (e.target.closest("#screenTile") && !e.target.closest("button")) fullscreen(); });
+$("tiles").addEventListener("wheel", function (e) {
+  if (!e.ctrlKey || !e.target.closest("#screenTile")) return;
+  e.preventDefault(); zoomView(e.deltaY < 0 ? 1 : -1);
+}, { passive: false });
+// drag the bottom edge to resize the viewer; drag the picture to look around while zoomed in
+$("tiles").addEventListener("pointerdown", function (e) {
+  var t = e.target.closest("#screenTile"); if (!t || e.button !== 0 || e.target.closest("button")) return;
+  var grip = e.target.id === "screenGrip"; if (!grip && VIEW.z <= 1) return;
+  e.preventDefault();
+  var y0 = e.clientY, x0 = e.clientX, h0 = t.getBoundingClientRect().height, w = t.clientWidth, hh = t.clientHeight, px = VIEW.x, py = VIEW.y;
+  function mv(ev) {
+    if (grip) { VIEW.h = Math.round(h0 + ev.clientY - y0); applyView(); }
+    else { VIEW.x = px + (ev.clientX - x0) / w * 100 / VIEW.z; VIEW.y = py + (ev.clientY - y0) / hh * 100 / VIEW.z; applyView(); }
+  }
+  function up() { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); if (grip) saveView(); }
+  addEventListener("pointermove", mv); addEventListener("pointerup", up);
+});
 $("tiles").addEventListener("input", function (e) {
   var id = e.target.dataset.vol, rec = id && peers.get(id); if (!rec) return;
   S.volumes[nameKey(rec.info.name)] = +e.target.value; saveSettings(); applyPeerAudio(rec);
@@ -2294,12 +2372,13 @@ function openPeerMenu(name, x, y) {
   if (!name || !ME) return;
   var k = nameKey(name), m = $("pmenu"), you = k === nameKey(ME.name), mem = memberBy(name);
   var h = '<div class="pc-top">' + avHTML(name, "xl") + '<div><div class="pm-h" style="--nc:' + nameColor(name) + '">' + esc(name) + "</div>" +
-    '<div class="pc-s">' + esc(peerStatus(name)) + (mem && mem.is_admin ? ' <span class="tag">HOST</span>' : "") + "</div></div></div>";
+    (profileOf(name).title ? '<div class="pc-t">' + esc(profileOf(name).title) + "</div>" : "") +
+    '<div class="pc-s">' + esc(peerStatus(name)) + (mem && mem.is_admin ? ' <span class="tag">HOST</span>' : "") + "</div>" +
+    (profileOf(name).status ? '<div class="pc-st">' + esc(profileOf(name).status) + "</div>" : "") + "</div></div>";
   if (you) h += '<div class="pm-n">This is you.</div><button class="btn pc-b" data-pcact="profile">Edit profile</button>';
   else h += '<label class="pm-r">Their volume <input type="range" min="0" max="1" step="0.05" value="' + volOf(name) + '" data-pmv="' + esc(k) + '"><span>' + Math.round(volOf(name) * 100) + '%</span></label>' +
     '<label class="pm-r pm-chk"><span>Mute for me</span><span class="tg"><input type="checkbox" data-pmm="' + esc(k) + '"' + (S.mutes[k] ? " checked" : "") + "><span></span></span></label>" +
     '<div class="pm-n">Only changes what you hear. ' + esc(name) + " isn't told.</div>";
-  h += '<button class="btn pc-b" data-pcact="copy" data-pcname="' + esc(name) + '">Copy username</button>';
   m.innerHTML = h; m.classList.add("pcard");
   m.hidden = false;
   m.style.left = Math.max(4, Math.min(x, innerWidth - 260)) + "px"; m.style.top = Math.max(4, Math.min(y, innerHeight - 230)) + "px";
@@ -2316,8 +2395,7 @@ $("pmenu").addEventListener("change", function (e) {
 });
 $("pmenu").addEventListener("click", function (e) {
   var b = e.target.closest("[data-pcact]"); if (!b) return;
-  if (b.dataset.pcact === "profile") { $("pmenu").hidden = true; openSettings("account"); }
-  else if (b.dataset.pcact === "copy") copyText(b.dataset.pcname, b);
+  if (b.dataset.pcact === "profile") { $("pmenu").hidden = true; openSettings("profile"); }
 });
 document.addEventListener("pointerdown", function (e) { if (!$("pmenu").hidden && !e.target.closest("#pmenu") && !e.target.closest("[data-vu]") && !e.target.closest("[data-card]")) $("pmenu").hidden = true; });
 
@@ -2463,14 +2541,22 @@ function saveMyAvatar() {
   var p = av.kind === "photo" ? (av.blob ? uploadPhoto(av.blob) : Promise.resolve({ avatar: av })) : api("PUT", "/api/me/avatar", { avatar: av });
   p.then(function (j) { ME.avatar = j.avatar; toast("Picture saved"); loadMembers(); }).catch(function (er) { toast(er.message); });
 }
+function renderSetMe() {
+  var b = $("setMe"); if (!b || !ME) return;
+  b.classList.toggle("on", setSec === "profile");
+  var av = avHTML(ME.name, "", "", ME.avatar || defaultAv(ME.name));
+  if (b.dataset.av !== av + ME.name) { b.innerHTML = av + '<span><span class="sm-n">' + esc(ME.name) + '</span><span class="sm-s">Profile</span></span>'; b.dataset.av = av + ME.name; }
+}
 function renderSettings() {
   document.querySelectorAll("#setNav [data-sec]").forEach(function (b) { b.classList.toggle("on", b.dataset.sec === setSec); });
   $("setNav").querySelector("[data-sec=host]").hidden = !(ME && ME.is_admin);
   if (setSec === "host" && !(ME && ME.is_admin)) setSec = "voice";
-  var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, privacy: secPrivacy, display: secDisplay, perf: secPerf, advanced: secAdvanced, host: secHost }[setSec]();
+  var h = { profile: secProfile, voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, privacy: secPrivacy, display: secDisplay, perf: secPerf, advanced: secAdvanced, host: secHost }[setSec]();
   var body = $("setBody"), top = body.scrollTop;
   body.innerHTML = h; body.scrollTop = top;
-  if (setSec === "account") { loadSessions(); accPick = avPicker($("accAv"), function () { return ME.name; }, ME.avatar || null); }
+  if (setSec === "account") loadSessions();
+  if (setSec === "profile") accPick = avPicker($("accAv"), function () { return ME.name; }, ME.avatar || null);
+  renderSetMe();
   if (setSec === "host") loadPeople();
   if (setSec === "privacy" && ME.is_admin) api("GET", "/api/server-settings").then(function (j) { var t = $("phTog"); if (t) t.checked = j.settings.deleted_placeholder; }).catch(function () {});
   if (setSec === "advanced") { var el = $("dbgLog"); if (el) { el.textContent = LOG.join("\n"); el.scrollTop = el.scrollHeight; } }
@@ -2531,7 +2617,7 @@ function secVoice() {
   var h = "<h2>Voice &amp; Audio</h2>";
   h += '<div class="volblock" id="volBlock"><h3>Volume</h3>';
   h += sRow("Master", cRng("master", 0, 1, 0.05), "Everything Disnuts plays.", "master");
-  h += sRow("Voice (your friends)", cRng("outVolume", 0, 1, 0.05), "Everyone's voice, all together. Each person's own volume is on their card.", "outVolume");
+  h += sRow("Voice (your friends)", cRng("outVolume", 0, 1, 0.05), "Everyone's voice, all together. Each person's own volume is under their name in the voice list and on their card.", "outVolume");
   h += sRow("Effects (join, leave, mute sounds)", cRng("sounds.volume", 0, 1, 0.05), "Pick which sounds play in Sounds.", "sounds.volume");
   h += "</div>";
   if (!devices.labels) h += '<p class="snote">Device names show up once Disnuts may use your mic. <button class="btn" id="askMicBtn">Allow mic</button></p>';
@@ -2554,7 +2640,7 @@ function secVoice() {
   h += sRow("Noise suppression", cChk("noiseSuppression"), "Filters fans, keyboards and hum.", "noiseSuppression");
   h += sRow("Automatic gain", cChk("autoGainControl"), "Evens out your volume. Turn off if your level pumps up and down.", "autoGainControl");
   var others = members.filter(function (m) { return nameKey(m.name) !== nameKey(ME.name); });
-  h += '<h3>People</h3><p class="snote">Only changes what you hear. Also: right-click someone\'s tile, or click their name in the voice list.</p><div class="plist">';
+  h += '<h3>People</h3><p class="snote">Only changes what you hear. Also: under their name in the voice list, on their card, or right-click their tile.</p><div class="plist">';
   others.forEach(function (m) {
     var k = nameKey(m.name);
     h += '<div class="prow"><span class="n">' + esc(m.name) + '</span><input type="range" min="0" max="1" step="0.05" value="' + volOf(m.name) + '" data-pv="' + esc(k) + '"><span class="rv">' + Math.round(volOf(m.name) * 100) + "%</span>" +
@@ -2591,12 +2677,25 @@ function secKeys() {
   return h;
 }
 
+function secProfile() {
+  var pr = profileOf(ME.name);
+  var h = "<h2>Profile</h2>";
+  h += '<div class="prof-top">' + avHTML(ME.name, "xl", ' id="profAv"', ME.avatar || defaultAv(ME.name)) + '<div><div class="prof-n" style="--nc:' + nameColor(ME.name) + '">' + esc(ME.name) + "</div>" +
+    '<div class="snote">' + (pr.title ? esc(pr.title) : "No title yet") + (ME.is_admin ? " · host" : "") + "</div>" + (pr.status ? '<div class="prof-st">' + esc(pr.status) + "</div>" : "") + "</div></div>";
+  h += '<form id="profForm" class="sform">' +
+    '<label>Title<input class="in" name="title" maxlength="24" autocomplete="off" spellcheck="false" placeholder="the medic, the driver, the one with snacks" value="' + esc(pr.title) + '"></label>' +
+    '<label>Status<input class="in" name="status" maxlength="60" autocomplete="off" placeholder="what are you up to?" value="' + esc(pr.status) + '"></label>' +
+    '<div class="gate-err" id="profErr"></div><div><button class="btn accent" type="submit">Save profile</button> <span class="snote">Everyone sees these on your card and in People.</span></div></form>';
+  h += '<h3>Picture</h3><div class="avpick" id="accAv"></div><div class="meter-row"><button class="btn accent" id="accAvSave">Save picture</button><span class="snote">Everyone sees it next to your name.</span></div>';
+  return h;
+}
 function secAccount() {
   var h = "<h2>Account</h2>";
-  h += sRow("Name", '<b class="mono">' + esc(ME.name) + "</b>" + (ME.is_admin ? ' <span class="snote">host</span>' : ""), "");
-  h += '<h3>Picture</h3><div class="avpick" id="accAv"></div><div class="meter-row"><button class="btn accent" id="accAvSave">Save picture</button><span class="snote">Everyone sees it next to your name.</span></div>';
-  h += '<h3>Change password</h3><form id="spwForm" class="sform"><input name="name" autocomplete="username" hidden value="' + esc(ME.name) + '">' +
-    '<label>Current password<input class="in" name="old" type="password" autocomplete="current-password" required></label>' +
+  h += sRow("Name", '<b class="mono">' + esc(ME.name) + "</b>" + (ME.is_admin ? ' <span class="snote">host</span>' : ""), "Your login name. Your picture, title and status are in Profile.");
+  var nopw = ME.needs_password && !ME.must_change;   // signed in by the app's link, no password yet
+  h += '<h3>' + (nopw ? "Set a password" : "Change password") + '</h3>' + (nopw ? '<p class="snote">So you can log in from your phone or another PC with your name and a password.</p>' : "") +
+    '<form id="spwForm" class="sform"><input name="name" autocomplete="username" hidden value="' + esc(ME.name) + '">' +
+    (nopw ? "" : '<label>Current password<input class="in" name="old" type="password" autocomplete="current-password" required></label>') +
     '<label>New password<input class="in" name="pw" type="password" autocomplete="new-password" minlength="8" required></label>' +
     '<label>New password again<input class="in" name="pw2" type="password" autocomplete="new-password" minlength="8" required></label>' +
     '<div class="gate-err" id="spwErr"></div><div><button class="btn accent" type="submit">Save password</button> <span class="snote">Your other devices get logged out.</span></div></form>';
@@ -2827,12 +2926,20 @@ $("setBody").addEventListener("click", function (e) {
   }
 });
 $("setBody").addEventListener("submit", function (e) {
+  if (e.target.id === "profForm") {
+    e.preventDefault();
+    var pf = e.target; $("profErr").textContent = "";
+    api("PUT", "/api/me/profile", { title: pf.elements.title.value, status: pf.elements.status.value })
+      .then(function (j) { PROFILES[ME.name] = j.profile; toast("Profile saved"); renderMembers(); if (setSec === "profile") renderSettings(); })
+      .catch(function (er) { $("profErr").textContent = er.message; });
+    return;
+  }
   if (e.target.id !== "spwForm") return;
   e.preventDefault();
   var f = e.target; $("spwErr").textContent = "";
   if (f.elements.pw.value !== f.elements.pw2.value) { $("spwErr").textContent = "the two passwords don't match"; return; }
-  api("POST", "/api/password", { old_password: f.elements.old.value, password: f.elements.pw.value })
-    .then(function () { f.reset(); toast("Password changed"); loadSessions(); })
+  api("POST", "/api/password", { old_password: f.elements.old ? f.elements.old.value : undefined, password: f.elements.pw.value })
+    .then(function (j) { f.reset(); toast("Password saved"); if (j && j.me) { ME.needs_password = j.me.needs_password; ME.must_change = j.me.must_change; } renderSettings(); })
     .catch(function (er) { $("spwErr").textContent = er.message; });
 });
 
@@ -2903,6 +3010,7 @@ function renderMembers() {
       var k = m.name.toLowerCase(), v = inV[k];
       var st = v ? "in " + vname(peerRoom(v)) + (v.sharing ? " · sharing" : "") : on[k] ? "online" : "offline";
       if (m.is_admin) st += " · host";
+      if (profileOf(m.name).status) st += " · " + profileOf(m.name).status;
       h += '<div class="mem' + (gi ? " off" : "") + (v ? " invoice" : "") + '" data-card="' + esc(m.name) + '" tabindex="0" role="button" title="' + esc(m.name) + ': volume, mute for me">' +
         avHTML(m.name, "", ' data-talkname="' + esc(m.name) + '"') + '<div><div class="n" style="--nc:' + nameColor(m.name) + '">' + esc(m.name) +
         (m.name === ME.name ? " (you)" : "") + '</div><div class="s">' + esc(st) + "</div></div>" + (v && !v.mic ? '<span class="mflag" title="Muted">' + I.micOff + "</span>" : "") + "</div>";
@@ -3055,7 +3163,14 @@ function changePassword() {
   f.addEventListener("submit", save); $("cpSave").onclick = save;
   f.elements.old.focus();
 }
-$("acctBtn").addEventListener("click", function (e) { e.stopPropagation(); $("acctMenu").hidden = !$("acctMenu").hidden; });
+$("acctBtn").addEventListener("click", function (e) {
+  e.stopPropagation();
+  if (document.documentElement.classList.contains("hud-built")) { openSettings("profile"); return; }   // HUD: your chip opens your Profile
+  $("acctMenu").hidden = !$("acctMenu").hidden;
+});
+document.querySelector("#rail .me").addEventListener("click", function (e) {
+  if (e.target.closest("#meAv") && document.documentElement.classList.contains("hud-built")) openSettings("profile");
+});
 document.addEventListener("click", function (e) { if (!e.target.closest(".acct")) $("acctMenu").hidden = true; });
 $("pwChangeBtn").addEventListener("click", changePassword);
 $("logoutBtn").addEventListener("click", logout);
@@ -3088,6 +3203,9 @@ function applyTheme() {
   $("glyph").innerHTML = pixelSVG(GLYPH);
 }
 
+/* Leave your mark is hidden in 1.0 (button, pop-up, keybind): the server keeps the walls for a later version. */
+var WALL_UI = false;
+if (!WALL_UI) { $("carveTg").hidden = true; $("wallbar").hidden = true; $("wallCanvas").hidden = true; }
 /* ================================================================ STALL WALLS (Hot Lunch theme), shared through the server
    Marks are stored relative to the wall panel they were made on and clipped to empty wall areas
    (rail below the channels, side panel between shortcuts and readout, outer chat margins). */
@@ -3274,8 +3392,8 @@ var wall = (function () {
     count: function () { return items.length; }
   };
 })();
-function loadWall() { api("GET", "/api/wall").then(function (j) { wall.load(j.marks); }).catch(function () {}); }
-function wallEvent(m) { wall.event(m); }
+function loadWall() { if (WALL_UI) api("GET", "/api/wall").then(function (j) { wall.load(j.marks); }).catch(function () {}); }
+function wallEvent(m) { if (WALL_UI) wall.event(m); }
 
 /* test hook (read-only, used by the automated browser test) */
 window.__disnuts = {

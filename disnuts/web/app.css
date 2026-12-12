@@ -691,3 +691,40 @@ svg{display:block}
 
 /* Background mode (a game has focus, or Disnuts is minimised): no animation or transition work at all */
 html.bg *,html.bg *::before,html.bg *::after{animation:none!important;transition:none!important}
+/* ---- 1.0 pins: create channel row, voice-list volume, profile chip, scalable stream viewer ---- */
+.carve-tg[hidden],#wallCanvas[hidden],.wallbar[hidden]{display:none!important}
+.vu-ctl{display:flex;align-items:center;gap:6px;padding:0 12px 4px 32px}
+.vu-ctl input[type=range]{flex:1;min-width:0;accent-color:var(--accent)}
+.vu-ctl .vu-pc{font:10px/1 var(--mono);color:var(--muted);width:32px;text-align:right}
+.vu-ctl .vu-m{width:24px;height:22px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line2);background:none;color:var(--text2);padding:0;cursor:pointer}
+.vu-ctl .vu-m svg{width:13px;height:13px}
+.vu-ctl .vu-m.on{border-color:var(--warn);color:var(--warn)}
+.vu-ctl.mm input[type=range]{opacity:.45}
+.set-me{display:flex;align-items:center;gap:8px;margin:6px 8px;padding:6px 8px!important;border:1px solid var(--line2)!important;text-align:left}
+.set-me .av{width:28px;height:28px;flex:none}
+.set-me>span{display:flex;flex-direction:column;gap:2px;min-width:0}
+.set-me .sm-n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.set-me .sm-s{font:10px/1 var(--mono);color:var(--muted);letter-spacing:.08em;text-transform:uppercase}
+.prof-top{display:flex;gap:14px;align-items:center;margin:4px 0 14px}
+.prof-top .av.xl{width:96px;height:116px;flex:none}
+.prof-n{font:20px/1.2 var(--mono);color:var(--nc,var(--accent))}
+.prof-st{margin-top:6px;color:var(--text2)}
+.pc-t{font:11px/1.3 var(--mono);color:var(--muted);letter-spacing:.06em;text-transform:uppercase;margin-top:2px}
+.pc-st{margin-top:4px;font-size:12px;color:var(--text2);word-break:break-word}
+.tile.screen{overflow:hidden}
+.tile.screen.sized{aspect-ratio:auto;max-height:none}
+.tile.screen.fill video{object-fit:cover}
+.tile.screen video{transform-origin:center;will-change:auto}
+.tile.screen.zoomed{cursor:grab}
+.tile.screen.zoomed:active{cursor:grabbing}
+.tile .vbtns{position:absolute;left:16px;top:16px;display:flex;gap:6px;align-items:center;z-index:2}
+.tile .vbtns .watch{position:static;min-width:26px;text-align:center}
+.tile .vbtns .vz{font:10px/1 var(--mono);color:var(--text2);background:var(--bg0);border:1px solid var(--line);padding:4px 5px;min-width:40px;text-align:center}
+.tile .sbtns{z-index:2}
+.tile .sgrip{position:absolute;left:0;right:0;bottom:0;height:10px;cursor:ns-resize;z-index:2}
+.tile .sgrip::after{content:"";position:absolute;left:50%;bottom:3px;width:44px;height:3px;margin-left:-22px;background:var(--line2)}
+.tile .sgrip:hover::after{background:var(--accent)}
+.tiles:fullscreen{display:block;background:#000}
+.tiles:fullscreen .tile:not(.screen){display:none}
+.tiles:fullscreen .tile.screen{height:100vh!important;max-height:none;aspect-ratio:auto;padding:0}
+.tiles:fullscreen .sgrip{display:none}

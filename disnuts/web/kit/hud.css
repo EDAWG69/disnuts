@@ -417,3 +417,55 @@
 [data-theme="hud"].carving #wallCanvas { pointer-events: auto; cursor: crosshair; touch-action: none; }
 [data-theme="hud"].carving .wallbar, [data-theme="hud"].carving #carveTg { z-index: 47; position: relative; }
 [data-theme="hud"].carving .wallbar { position: fixed; }
+
+/* ---- 1.0 pins (Dec 12, 2026) ---- */
+/* bigger plus signs, and a Create channel row anyone who may create sees */
+[data-theme="hud"] .gadd { width: 26px; height: 26px; font: 22px/1 var(--mono); color: var(--accent); border: 1px solid var(--line2); background: var(--panel); }
+[data-theme="hud"] .gadd:hover, [data-theme="hud"] .gadd:focus-visible { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+[data-theme="hud"] .grp { align-items: center; }
+[data-theme="hud"] .ch.add { color: var(--text2); font: 13px/1.2 var(--mono); padding: 7px 8px; }
+[data-theme="hud"] .ch.add .ico { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; font: 20px/1 var(--mono); color: var(--accent); border: 1px solid var(--line2); }
+[data-theme="hud"] .ch.add:hover .ico { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+[data-theme="hud"] #newChBtn { margin-top: 10px; }
+/* a proper cog */
+[data-theme="hud"] svg.cog { width: 18px; height: 18px; }
+[data-theme="hud"] .srv-set svg.cog { width: 16px; height: 16px; }
+/* your volume / mute for each person, right under their name in the voice list */
+[data-theme="hud"] .vu-ctl { padding: 0 6px 6px 36px; }
+[data-theme="hud"] .vu-ctl .vu-pc { color: var(--muted); }
+[data-theme="hud"] .vu-ctl .vu-m { background: var(--panel); border-color: var(--line2); color: var(--text2); }
+[data-theme="hud"] .vu-ctl .vu-m:hover { border-color: var(--accent); color: var(--accent); }
+[data-theme="hud"] .vu-ctl .vu-m.on { border-color: var(--warn); color: var(--warn-text); background: #1e0a06; }
+/* your chip opens your profile */
+[data-theme="hud"] #acctBtn, [data-theme="hud"] .me #meAv { cursor: pointer; }
+[data-theme="hud"] .me:hover #meAv { outline: 1px solid var(--accent); }
+/* settings fill the whole window */
+[data-theme="hud"] .set-scrim { padding: 0; }
+[data-theme="hud"] .set { width: 100%; height: 100%; border: 0; box-shadow: none; grid-template-columns: 240px 1fr; }
+[data-theme="hud"] .set-nav { border-right: 2px solid var(--accent); }
+[data-theme="hud"] .set-body { padding: 28px 72px 40px 40px; }
+[data-theme="hud"] .set-body > * { max-width: 1040px; }
+[data-theme="hud"] .set-x { top: 14px; right: 18px; }
+[data-theme="hud"] .set-me { color: var(--text); background: var(--panel); border-color: var(--line2) !important; }
+[data-theme="hud"] .set-me.on { border-color: var(--accent) !important; background: #3a2a10; }
+[data-theme="hud"] .set-me .av { width: 30px; height: 36px; }
+[data-theme="hud"] .prof-top .av.xl { width: 96px; height: 116px; border: 1px solid var(--line2); }
+[data-theme="hud"] .pc-t { color: var(--teal); }
+/* the stall shows through the chat column: a light tint on the column, a darker scrim behind each line of text */
+[data-theme="hud"] .main { background: rgba(12, 9, 4, .28); }
+[data-theme="hud"] .msg > div:last-child { justify-self: start; max-width: 100%; background: rgba(9, 6, 2, .84); padding: 3px 10px 4px; }
+[data-theme="hud"] .msg.cont > div:last-child { padding-top: 2px; }
+[data-theme="hud"] .msg:hover { background: none; }
+[data-theme="hud"] .msg:hover > div:last-child { background: rgba(24, 17, 7, .92); }
+[data-theme="hud"] .msg .av { box-shadow: 0 0 0 1px #000; }
+[data-theme="hud"] .day .lbl { background: rgba(9, 6, 2, .84); padding: 3px 8px; }
+[data-theme="hud"] .sys { width: fit-content; max-width: calc(100% - 60px); margin-left: 44px; padding: 3px 10px; background: rgba(9, 6, 2, .84); }
+[data-theme="hud"] .load-more { background: rgba(9, 6, 2, .84); }
+/* stream viewer: zoom, fit / fill, fullscreen, drag the bottom edge */
+[data-theme="hud"] .tile .vbtns .vz { background: var(--panel); border-color: var(--line2); color: var(--text); }
+[data-theme="hud"] .tile .sgrip::after { background: var(--line2); }
+[data-theme="hud"] .tile .sgrip:hover::after { background: var(--accent); }
+/* the server's own name (can be long): smaller, tighter, ellipsis only if it still doesn't fit */
+[data-theme="hud"] #srvName { font-size: 15px; letter-spacing: .05em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+[data-theme="hud"] #profForm, [data-theme="hud"] #spwForm { max-width: 560px; }
+[data-theme="hud"] .tiles.sharing { background: #0e0904; }

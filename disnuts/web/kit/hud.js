@@ -69,7 +69,7 @@
   var stats = mk("div", "vc-stats");
   stats.innerHTML = '<span class="vc-srv"></span><span class="grow"></span><span id="hudPing">-</span> ms · <span id="hudTimer">0:00</span>';
   conn.parentNode.insertBefore(stats, conn.nextSibling);
-  stats.querySelector(".vc-srv").textContent = (document.title || "Disnuts");
+  stats.querySelector(".vc-srv").textContent = ($("srvName") || {}).textContent || "";   // this server's name (Disnuts is the app)
 
   var vu = mk("div", "hud-vu", { id: "hudVu", role: "meter", "aria-label": "Your mic level", "aria-valuemin": "0", "aria-valuemax": "16", "aria-valuenow": "0" });
   vu.innerHTML = '<span class="vu-ic" aria-hidden="true"></span><span class="vu-leds"></span><span class="vu-t" id="hudVuT">NOT IN VOICE</span>';
@@ -78,6 +78,7 @@
   me.parentNode.insertBefore(vu, me);
 
   var acct = document.querySelector(".acct"), acctBtn = $("acctBtn");
+  acctBtn.title = "Your profile"; acctBtn.setAttribute("aria-label", "Your profile");
   acctBtn.innerHTML = '<span class="ab-n" id="acctName">' + ($("acctName") ? $("acctName").textContent : "") + '</span><span class="ab-s"><i class="pres" aria-hidden="true"></i><span id="hudState">Online</span></span>';
   me.insertBefore(acct, $("meAv").nextSibling);
   var btns = mk("div", "hud-btns");
@@ -114,7 +115,7 @@
   }
   function fillAll(root) { Array.prototype.forEach.call((root || document).querySelectorAll("input[type=range]"), fill); }
   document.addEventListener("input", function (e) { if (e.target.type === "range") fill(e.target); }, true);
-  ["setBody", "pmenu", "tiles"].forEach(function (id) {
+  ["setBody", "pmenu", "tiles", "chs"].forEach(function (id) {
     var el = $(id); if (el) new MutationObserver(function () { fillAll(el); }).observe(el, { childList: true, subtree: true });
   });
   fillAll();
@@ -125,7 +126,7 @@
     var p = $("roPing"), t = $("vTimer");
     if (p && $("hudPing").textContent !== p.textContent) $("hudPing").textContent = p.textContent;
     if (t) { var v = t.textContent.replace(/^0(\d:)/, "$1"); if ($("hudTimer").textContent !== v) $("hudTimer").textContent = v; }
-    var vs = stats.querySelector(".vc-srv"), name = ($("srvName") || {}).textContent || "Disnuts";
+    var vs = stats.querySelector(".vc-srv"), name = ($("srvName") || {}).textContent || "";
     if (vs.textContent !== name) vs.textContent = name;
   }
 

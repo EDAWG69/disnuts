@@ -169,7 +169,7 @@ def main():
             host.screenshot(path=str(shots / "05-host-people.png"))
             host.locator("#ivMax").fill("1"); host.locator("#ivMax").dispatch_event("change")
             expect(host.locator("#toast")).to_contain_text("Saved", timeout=5000)
-            host.click("#setNav [data-sec=account]")
+            host.click("#setNav [data-sec=profile]")
             host.locator("#accAv [data-color='2']").click(); host.click("#accAvSave")
             expect(host.locator("#toast")).to_contain_text("Picture saved", timeout=5000)
             host.keyboard.press("Escape")
