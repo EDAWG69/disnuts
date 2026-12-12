@@ -104,6 +104,22 @@ stored). The paste box is a local page on 127.0.0.1 behind a random path, checks
 - Adding slots and removing people only work from the host PC (loopback) and for the host
   account.
 
+### Debian host network (`disnuts-wg.py`, runs as root under systemd)
+
+The Disnuts server runs as the unprivileged `disnuts` user and only edits its own WireGuard
+file (`/var/lib/disnuts/wireguard/disnuts.conf`). A root-only helper loads it into the
+`disnuts` interface when it changes. It passes only WireGuard keys to `wg` (no `PostUp`,
+`DNS`, `Table` or other `wg-quick` lines, so nothing in that file can run a command or change
+DNS), takes the interface address from root-owned `/etc/disnuts/wg.env`, drops any peer
+range outside the Disnuts network, and refuses the file if it is a link or not owned by
+`disnuts`. The server listens only on 127.0.0.1 and its private-network address.
+
+### Plain sign-up codes in the first-run box
+
+A plain code comes with a server address and no network key. Disnuts fetches that server's
+own CA certificate once and pins it (trust on first use), so the app window trusts that
+server only. Use a DN1 invite where possible: its pin comes from the host.
+
 ### Avatars
 
 Uploads are capped at 64 KB, must start with PNG/JPEG/WebP magic bytes, are stored as

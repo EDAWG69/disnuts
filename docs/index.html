@@ -51,7 +51,7 @@ footer a{color:var(--ink)}
 <div class="grid">
  <div class="card"><b>Voice chat</b>Talk in a voice channel, with a noise gate so nobody hears you breathing.</div>
  <div class="card"><b>Screen share</b>Stream your game at up to 1080p 60fps, with game sound.</div>
- <div class="card"><b>Text and clips</b>Channels for chat, and drag in game clips of any size. They play right in the chat.</div>
+ <div class="card"><b>Text and clips</b>Channels for chat, and drag in game clips up to 8 GB. They play right in the chat.</div>
  <div class="card"><b>Hot Lunch theme</b>The whole app is a high school bathroom stall. Carve your initials into the walls.</div>
 </div>
 
@@ -59,17 +59,17 @@ footer a{color:var(--ink)}
 <div class="grid">
  <div class="card"><b>No company in the middle</b>One of you hosts it at home. Your chats, voice and clips never touch anyone else's servers.</div>
  <div class="card"><b>No tracking</b>No ads, no analytics, no scanning or logging of what you say.</div>
- <div class="card"><b>Invisible to strangers</b>A built-in private network (WireGuard) means your PC doesn't even answer anyone without a key.</div>
+ <div class="card"><b>Invisible to strangers</b>A built-in private network (WireGuard) means the server doesn't even answer anyone without a key.</div>
  <div class="card"><b>Free and open source</b>MIT licensed. Read the code, change it, run it yourself.</div>
 </div>
 
 <h2>How to get on</h2>
-<p><b>If a friend invited you:</b> <a href="https://github.com/EDAWG69/disnuts/releases/latest">download Disnuts</a>, double-click it, and paste the code they texted you (it starts with <code>DN1-</code>). Click Yes on the Windows prompt, pick a password. That's it. Keep that code private: it's your key.</p>
-<p><b>If you want to host:</b></p>
+<p><b>If a friend invited you:</b> open the link they sent, click <b>Get Disnuts</b>, and run it. Disnuts opens and picks up your invite (if it asks, paste the link). Click Yes on the Windows prompt, pick a password. That's it. Keep that link private: it's your key.</p>
+<p><b>If you want to host</b> (a Debian or Ubuntu box that's usually on, Pi-hole is fine next to it):</p>
 <ol>
- <li>Download Disnuts and run it on the PC that'll host (one that's usually on).</li>
- <li>Forward one port on your router (UDP 51820) to that PC.</li>
- <li>Run <code>disnuts invite NAME</code> for each friend and text them the code it prints (privately: it's their key).</li>
+ <li>Copy the server package to it and run <code>sudo bash setup.sh</code>. It sets up Disnuts and its own private network, and prints an invite link for each person.</li>
+ <li>On your router, forward one port to that box: UDP 51820. Nothing else.</li>
+ <li>Send each person their own link, privately (it's their key).</li>
 </ol>
 <p>Full setup steps are in the <a href="https://github.com/EDAWG69/disnuts#readme">README</a>.</p>
 

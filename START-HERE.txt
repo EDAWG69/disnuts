@@ -3,7 +3,10 @@ DISNUTS - SETUP FOR THE HOST (about 10 minutes)
 
 You got two files from a friend:
   disnuts-server.tar.gz   -> goes on the Debian box that will be the server
-  disnuts.exe             -> goes on your Windows PC (the app you chat in)
+  DisnutsSetup.exe        -> the Windows app (each person installs it)
+
+Disnuts runs its own private network (WireGuard) between the server and your
+PCs. There's no outside service and no account to make.
 
 
 PART 1 - THE DEBIAN BOX (the server)
@@ -19,30 +22,33 @@ PART 1 - THE DEBIAN BOX (the server)
        sudo bash setup.sh
 
 3. The setup walks you through everything:
-   - It sets up the private network and shows a login link. Open it and log in.
-   - It installs the Disnuts server, which runs in the background and starts on boot.
-   - It prints two invite codes: one for you and one for your friend.
-     Each works once and lasts 24 hours.
+   - It installs the Disnuts server and its private network. Both run in the
+     background and start on boot. It leaves DNS and port 53 alone, so Pi-hole
+     keeps working.
+   - It asks for your home internet address (it tells you how to find it).
+   - It asks for two names and prints an invite link for each person.
 
-4. Do the last steps it shows:
-   - Give your friend access to the "disnuts" machine on the private network.
-   - Send your friend their invite line.
+4. On your router, forward one port to the Debian box: UDP 51820 (setup
+   prints the exact port). Nothing else.
 
 
-PART 2 - YOUR WINDOWS PC (the app)
+PART 2 - EACH WINDOWS PC (the app)
 ----------------------------------
-1. Join the same private network on this PC.
-2. Double-click disnuts.exe.
+1. Open your invite link and click "Get Disnuts".
+2. Run DisnutsSetup.exe.
    If Windows says "Windows protected your PC", the build isn't signed yet.
    Click "More info", then "Run anyway".
-3. Open the server's address in the app, sign up with your invite code,
-   a name and a password.
+3. Disnuts opens by itself. If it asks, paste your invite link.
+   Click Yes if Windows asks, then pick a password. You're in.
+   The first person to sign up is the host.
 
 
 GOOD TO KNOW
 ------------
-- Nothing is open to the internet. Don't forward any router ports.
+- Forward only UDP 51820 to the server. Never forward TCP 7787: Disnuts only
+  answers inside its private network.
+- Each invite link is for one person and holds their key: send it privately.
 - No chat logging, no tracking, no analytics. Messages and clips live only on the server.
 - The server is capped at half a CPU and 512 MB of RAM so it stays out of the way.
-- More invites:  sudo disnuts-admin invite --minutes 1440
+- More invites:  sudo disnuts-admin invite NAME
 - Is it running? systemctl status disnuts      Problems? journalctl -u disnuts -n 50

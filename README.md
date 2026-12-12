@@ -1,145 +1,113 @@
 # Disnuts
 
 A private, self-hosted hangout for a few friends: voice chat, text channels, clip sharing
-(any size) and screen sharing. One of you runs the server on a home PC; everyone else opens
-it in Chrome or Edge, or with `disnuts.exe` on Windows.
+(up to 8 GB a clip) and screen sharing. One of you runs the server at home (a Debian box or a
+Windows PC); everyone else uses the Disnuts app on Windows.
 
-## Invite links (one click for friends)
+## How it connects
 
-Anyone on the server (if the host allows it) clicks **Invite**, types a friend's name and gets a
-link like `https://edawg69.github.io/disnuts/join#DN1-...`. The friend clicks it, clicks
-**Get Disnuts**, opens the download, and lands on a sign-up page with their name filled in:
-they pick a password and a picture, and they're in. A link works once and expires (48 hours by
-default); the inviter gets a notice when it's used.
+Disnuts runs its own private network (WireGuard) between the host and friends, and makes its own
+HTTPS certificate. No outside service, VPN account or certificate install is involved:
 
-Host setup, once, on the host PC: open **Settings > People** and click **Add 5 invite slots**
-(or run `disnuts add-slots 5`). That registers a batch of private-network spots with one
-Windows admin prompt; each invite uses two. The People page shows who invited whom, open
-requests (if "Ask me first" is on), the invite limits and how many slots are left, and offers
-more when they run low. Removing someone blocks them at once; their old network spot is
-dropped the next time you approve an admin prompt there (**Clean up**).
+- **The host** forwards one port on the router: **UDP 51820** to the host machine. Nothing else.
+  Never forward TCP 7787: the Disnuts server only listens on its private-network address (and
+  127.0.0.1), not on your LAN or the internet.
+- **Friends** install Disnuts on Windows. The app carries the official **WireGuardNT** driver
+  library (`wireguard.dll`, signed by WireGuard LLC) and creates a "Disnuts" network adapter with
+  that person's own key. Only the private range (e.g. `10.x.y.0/24`) goes through it; normal
+  internet traffic does not.
+- The app window is Chrome/Edge in app mode with its own profile folder
+  (`%LOCALAPPDATA%\Disnuts\browser`) that trusts only the server's own certificate authority
+  (pinned by the invite), so the mic and screen share work and the person's normal browser is unchanged.
+
+## Host on Debian / Ubuntu (the usual way)
+
+Copy `disnuts-server.tar.gz` to the box (it can be the one running Pi-hole), then:
+
+```
+tar xzf disnuts-server.tar.gz && cd disnuts-server
+sudo bash setup.sh
+```
+
+`setup.sh` runs `deploy/install-debian.sh`, asks for the box's public address and two names, and
+prints an invite link for each person. It is safe to run again (it keeps all data, keys and invites).
+What gets installed:
+
+- Python packages in `/opt/disnuts/venv` (exact versions and hashes from `requirements.lock`),
+  and `wireguard-tools` from Debian's own repositories.
+- The private network: a key, a free `10.x.y.0/24` range and a WireGuard interface called
+  `disnuts` (`disnuts-wg.service`). Only WireGuard keys are loaded: no DNS change, nothing on
+  port 53, no routes outside that range, so Pi-hole keeps working. The network settings live in
+  `/etc/disnuts/wg.env` (root) and `/var/lib/disnuts/wireguard/` (the Disnuts user). When Disnuts
+  adds or removes someone, `disnuts-wg-apply.path` applies it without dropping anyone.
+- The Disnuts server (`disnuts.service`, data in `/var/lib/disnuts`, capped at half a CPU and
+  512 MB of RAM, runs as its own unprivileged user). Its HTTPS certificate covers the private
+  address.
+
+Afterwards:
+
+```
+sudo disnuts-admin invite NAME                       # invite link + DN1- code for NAME
+sudo disnuts-admin devices --endpoint NEW.IP:51820   # your home address changed (then send new invites)
+sudo disnuts-admin remove-device NAME                # their key stops working
+sudo disnuts-admin kick NAME                         # and their account
+sudo disnuts-admin add-slots 6                       # spare slots for in-app invite links
+```
+
+`deploy/uninstall-debian.sh` removes it (`--purge` also deletes the data and keys).
+
+## Host on Windows
+
+The Windows host runs the official WireGuard for Windows tunnel from a `.conf`
+(`%LOCALAPPDATA%\Programs\Disnuts\wireguard\disnuts.conf`, or `--conf` / `DISNUTS_WG_CONF`) and
+`disnuts.exe serve`. Set the private address once in `server.toml`
+(`tls_hosts = ["10.x.y.1"]`, `public_url = "https://10.x.y.1:7787"`), then:
+
+```powershell
+disnuts invite alice --endpoint YOUR.PUBLIC.IP:51820    # adds alice if new, prints her invite
+disnuts devices                                         # who is on the network
+disnuts remove-device alice                             # her invite stops working
+```
+
+Adding someone edits the `.conf` and applies it live (`wg syncconf`, one UAC prompt). **Settings >
+People > Add 5 invite slots** (or `disnuts add-slots 5`) registers spare network spots with one
+admin prompt, so members can then invite friends from the app. If Windows Firewall asks, allow
+Disnuts on **Private** networks only.
+
+## Invites
+
+`disnuts invite NAME` prints a one-click link (`https://edawg69.github.io/disnuts/join#DN1-...`)
+and the same invite as a `DN1-...` code. It holds NAME's network key and address, the host's key
+and public address, the server's address inside the network, the pin for its certificate and a
+login. **Send it privately (a text to that one person) and treat it like a password.** Disnuts
+never logs it. The friend opens the link, clicks **Get Disnuts**, runs `DisnutsSetup.exe`, and
+Disnuts opens and picks up the invite (or they paste it). They click **Yes** on the Windows prompt
+and pick a password. The first account is the host's.
+
+People already on the server can also click **Invite** in the app (if the host allows it). Those
+links work once and expire (48 hours by default); the inviter gets a notice when one is used.
+
+The paste box also accepts a plain sign-up code from `disnuts invite` (no name) together with the
+server's address, for a PC that can already reach the server another way.
 
 `DisnutsSetup.exe` installs Disnuts to Program Files with shortcuts and a small background
 service so friends don't see an admin prompt on each start (see [SECURITY.md](SECURITY.md)).
 The plain `disnuts.exe` still works on its own.
 
-## v0.4: built-in private network (WireGuard, one text invite per friend)
+## Other devices
 
-Friends download the same `disnuts.exe` from
-[Releases](https://github.com/EDAWG69/disnuts/releases/latest), double-click it, paste the invite
-code the host texted them, click **Yes** on the Windows prompt, and the Disnuts window opens.
-No WireGuard install, no Tailscale, no certificate to install. The code is saved, so later starts
-go straight to the Windows prompt and the window.
+Any device with Chrome or Edge can use the web app, but it has to be on the private network
+itself (a WireGuard config from the host) and trust the server's certificate once
+(`https://<server>:7787/ca.crt`; check the fingerprint with `disnuts ca` on the host). Then open
+`https://<server>:7787/` and sign up with an invite code. `disnuts.exe` also has a terminal client:
+`disnuts join`, `chat`, `say`, `send`, `clips`, `get` (`disnuts --help`).
 
-How it works:
-- The exe carries the official **WireGuardNT** driver library (`wireguard.dll`, signed by WireGuard LLC).
-  A small hidden helper runs as admin just to create a "Disnuts" network adapter with the friend's
-  key and address. Only the private subnet (e.g. `10.x.y.0/24`) goes through it; normal internet
-  traffic does not. The adapter is removed when the Disnuts window closes.
-- The window is Chrome/Edge in app mode with its own profile folder (`%LOCALAPPDATA%\Disnuts\browser`)
-  that trusts only the server's own certificate authority (`--ignore-certificate-errors-spki-list`
-  pinned to the CA key), so the mic and screen share work and the person's normal browser is unchanged.
-- First start logs them in (asks them to pick a password), or opens the sign-up form with an invite
-  filled in if they don't have an account yet.
+## Server settings (`server.toml`)
 
-Host (Windows, with WireGuard for Windows running a tunnel from a `.conf`):
-
-```powershell
-disnuts invite alice --endpoint YOUR.PUBLIC.IP:51820    # adds alice if new, prints her invite code
-disnuts devices                                         # who is on the network
-disnuts remove-device alice                             # her code (and any file) stops working
-```
-
-`disnuts invite NAME` adds NAME to the network if they're new (same as `disnuts add-device`: new
-keys, next free address, `[Peer]` appended to the host `.conf` and applied live, one UAC prompt),
-then prints one line, `DN1-...`, and copies it to the clipboard. It carries everything a friend's
-exe used to: their WireGuard key and address, the host's public key and endpoint, the Disnuts
-address inside the network, the pin for the server's HTTPS certificate authority and a login (a
-permanent login if NAME already has an account, else a 14-day sign-up invite; `--invite-days`).
-It is base64url of compressed JSON with a checksum, so a code that got cut short is caught.
-**The code holds the friend's network key and login: send it privately (a text to that one
-person, not a group chat) and treat it like a password.** Disnuts never logs it. On the friend's
-PC it is saved to `%LOCALAPPDATA%\Disnuts\profile.json`, readable only by that Windows user.
-To swap in a new code later: `disnuts use-code`. `disnuts invite` with no name still makes a
-web sign-up code as before.
-
-The old way still works: one exe per friend with the profile built in.
-
-```powershell
-.\build.ps1                                                    # dist\disnuts.exe (Nuitka)
-.\package-for.ps1 alice -Endpoint YOUR.PUBLIC.IP:51820          # -> release\disnuts-alice.exe
-```
-
-`package-for.ps1` runs `disnuts add-device` (new keys, next free address, `[Peer]` appended to the
-host `.conf` and applied live with `wg syncconf`, one UAC prompt) and `disnuts package` (appends the
-friend's profile to a copy of `dist\disnuts.exe`). Host-specific values (endpoint, addresses, keys) live
-only in the host's `.conf` and the `devices.json` next to it, never in this repo. The default `.conf`
-path is `%LOCALAPPDATA%\Programs\Disnuts\wireguard\disnuts.conf` (or `--conf` / `DISNUTS_WG_CONF`).
-**A friend's exe holds their network key and login: send it privately.** (Some file-sharing
-services block these per-friend exes as suspicious; a text invite code never gets blocked.)
-
-The server needs HTTPS on its private-network address: in `server.toml` set
-`tls_hosts = ["10.x.y.1"]` and `public_url = "https://10.x.y.1:7787"`.
-
-`wireguard.dll` is not in the repo (its license differs): `build.ps1` runs `fetch-wireguard-nt.ps1`,
-which downloads a pinned version from download.wireguard.com, checks its SHA-256 and the WireGuard
-LLC signature, and the DLL is only bundled into the built exe.
-
-
-- **No third-party servers.** Disnuts talks only to your own server. Voice and screen share
-  go straight between friends' browsers (WebRTC, peer-to-peer).
-- **Private network.** The server is meant to be reached over a WireGuard VPN between your
-  PCs, never opened to the internet.
-- **Small.** Python, aiohttp and SQLite. About 50 MB of RAM and almost no CPU when idle.
-
-## Host a server
-
-### Windows
-
-1. Download `disnuts.exe` (or build it, see below).
-2. Run `disnuts.exe serve`. It listens on port 7787 with HTTPS from its own certificate
-   authority. Settings: `%APPDATA%\disnuts\server.toml`. Data: `%APPDATA%\disnuts\data\`.
-3. Make an invite for each friend: `disnuts.exe invite`. Codes work once and expire.
-4. If Windows Firewall asks, allow it on **Private** networks only.
-
-### Debian / Ubuntu
-
-```
-sudo ./deploy/install-debian.sh            # port 7787; DISNUTS_PORT=NNNN to change it
-sudo disnuts-admin invite                  # make an invite code
-```
-
-It installs a systemd service (data in `/var/lib/disnuts`, capped at half a CPU and 512 MB
-of RAM). Re-running it upgrades and keeps all data. `deploy/uninstall-debian.sh` removes it.
-`setup.sh` is a guided version of the same steps.
-
-The host can do the same from the app, without a terminal: **Invite** (top bar) asks for a name and
-shows the code with a Copy button; **Settings > People (host)** lists everyone with **New code** and
-**Remove**. These only work for the host account *and* only in Disnuts on the host PC itself
-(loopback or the PC's own addresses), so a friend's account can never change the host's network.
-
-### Network
-
-Put the server and your friends on one WireGuard network and add the server's VPN address
-to `tls_hosts` and `public_url` in `server.toml`. **Never forward the port on your router.**
-
-## Join as a friend
-
-If the host invited you with a code (the usual way on Windows): download `disnuts.exe` from
-[Releases](https://github.com/EDAWG69/disnuts/releases/latest), double-click it, paste the code
-they texted you, click **Yes** on the Windows prompt and pick a password. Keep the code private.
-
-Without the built-in network (any device, any browser):
-
-1. Join the host's WireGuard network.
-2. Trust the server's certificate once: open `https://<server>:7787/ca.crt` and install it
-   (the host can check the fingerprint with `disnuts ca`).
-3. Open `https://<server>:7787/` and sign up with your invite code, a name and a password.
-   After that, log in from any device with name and password.
-
-On Windows, `disnuts.exe` (double-click, or `disnuts app`) opens the same app in its own
-window, and also has a terminal client: `disnuts join`, `chat`, `say`, `send`, `clips`, `get`.
-Run `disnuts --help` for the full list.
+- `host = "auto"` (default): listen on 127.0.0.1 and the private-network address only.
+  `"0.0.0.0"` (or `disnuts serve --all-interfaces`) listens on every network card, the old behaviour.
+- `max_clip_gb = 8`, `clips_total_gb = 100`, `keep_free_gb = 2`: clip size, total clip space and
+  disk space kept free. Uploads that don't fit get a plain message saying why.
 
 ## Settings, mic help and reconnecting
 
@@ -188,7 +156,7 @@ app makes no requests to anyone but your server.
   `data/tls` folder private; anyone with the CA key could impersonate the server.
 - The first user is the host (admin): they can invite, kick and reset passwords. Changing the
   private network from the app (invite, remove) also requires being on the host PC itself.
-- Run it only on a private network. It hasn't had an independent security audit.
+- It listens only on its private network by default. It hasn't had an independent security audit.
 - Report vulnerabilities privately, see [SECURITY.md](SECURITY.md).
 
 ## Build
@@ -204,8 +172,15 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1     # makes dist\disnuts.ex
 
 The installer step needs Inno Setup 6 (free): `winget install --id JRSoftware.InnoSetup --scope user`.
 
+`package.ps1` then puts the release files in `release\`: `DisnutsSetup.exe`, `disnuts.exe`,
+`disnuts-server.tar.gz`, `START-HERE.txt` and `SHA256SUMS.txt`.
+
 On Debian you don't need to build anything: `deploy/install-debian.sh` runs from source.
-Every push is also built by GitHub Actions (`.github/workflows/build.yml`).
+GitHub Actions runs the tests on every push (`.github/workflows/tests.yml`).
+
+Python packages are pinned: `requirements.lock` (with hashes, used by the Debian install and CI)
+and `requirements-pins.txt` (the same versions, for the Windows build). Regenerate both with
+`pip-compile --generate-hashes --strip-extras --no-emit-index-url --output-file requirements.lock requirements.txt`.
 
 ## License
 
