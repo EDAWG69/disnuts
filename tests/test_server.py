@@ -276,6 +276,27 @@ def test_hangout_url_choice():
     assert u == "http://localhost:7787/hangout#t=C" and w is None
     u, w = hangout_url("http://100.1.2.3:7787", "C", None, local)
     assert u == "http://100.1.2.3:7787/hangout#t=C" and "unsafely-treat-insecure-origin-as-secure" in w
+    # a login that points at an HTTPS server on this PC keeps https (plain http://localhost never loads there)
+    u, w = hangout_url("https://127.0.0.1:7790", "C", None, local)
+    assert u == "https://127.0.0.1:7790/hangout#t=C" and w is None
+    u, w = hangout_url("https://100.64.0.1:7787", "C", None, local)
+    assert u == "https://100.64.0.1:7787/hangout#t=C" and w is None
+
+
+def test_app_command_keeps_https_login(tmp_path, monkeypatch):
+    """`disnuts app` on a PC whose login points at a local HTTPS server opens that https address."""
+    from types import SimpleNamespace
+    from disnuts import cli, client
+    from disnuts.config import save_client_config   # the test's own home (conftest's DISNUTS_HOME)
+    save_client_config({"server": "https://127.0.0.1:7790", "name": "ethan", "token": "t"})
+    opened = []
+    monkeypatch.setattr(client, "require_login", lambda: {"server": "https://127.0.0.1:7790", "name": "ethan", "token": "t"})
+    async def fake_api(method, path, c, **kw):
+        return {"code": "ABC", "https_url": None}
+    monkeypatch.setattr(client, "api", fake_api)
+    monkeypatch.setattr(cli, "open_app_window", opened.append)
+    cli.cmd_app(SimpleNamespace(no_browser=False))
+    assert opened == ["https://127.0.0.1:7790/#t=ABC"]
 
 async def test_hangout_host_made_code(cli):
     await make_user(cli, "bob")

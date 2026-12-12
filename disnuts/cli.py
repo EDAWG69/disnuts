@@ -253,18 +253,20 @@ def hangout_url(server: str, code: str, https_url: str | None, local_ips: set[st
 
     Browsers only allow the mic and screen share on HTTPS or localhost, so:
       1. the server's HTTPS address (built-in certificate, or `public_url`) when it has one,
-      2. http://localhost:<port> when the server runs on this PC,
-      3. otherwise the plain http address, with a note about the Chrome flag.
+      2. the login's own address when it is already https (also when that server runs on this PC:
+         an HTTPS server doesn't answer plain http, so http://localhost would never load),
+      3. http://localhost:<port> when a plain-http server runs on this PC,
+      4. otherwise the plain http address, with a note about the Chrome flag.
     """
     from urllib.parse import urlsplit
     parts = urlsplit(server)
     port = parts.port or DEFAULT_PORT
     if https_url:
         return f"{https_url.rstrip('/')}/hangout#t={code}", None
-    if (parts.hostname or "") in local_ips:
-        return f"http://localhost:{port}/hangout#t={code}", None
     if server.startswith("https://"):
         return f"{server.rstrip('/')}/hangout#t={code}", None
+    if (parts.hostname or "") in local_ips:
+        return f"http://localhost:{port}/hangout#t={code}", None
     return f"{server.rstrip('/')}/hangout#t={code}", (
         "The server has no HTTPS yet, so the browser will block the mic and screen share on this address.\n"
         "Fix (Chrome/Edge): open chrome://flags/#unsafely-treat-insecure-origin-as-secure, add\n"
@@ -346,11 +348,21 @@ def cmd_voice(args):
     cmd_hangout(args)
 
 
+def _host_port():
+    from .config import load_server_config
+    try:
+        return load_server_config(create=False).port
+    except Exception:
+        return None
+
+
 def cmd_app(args):
     """Open the Disnuts app in its own window: logged in via this PC's saved login, or the host's local server."""
     from .config import server_config_path
+    from urllib.parse import urlsplit
     c = load_client_config()
-    if server_config_path().exists():
+    login_port = urlsplit(c["server"]).port if c.get("token") and c.get("server") else None
+    if server_config_path().exists() and (login_port is None or login_port == _host_port()):
         # This PC is the host: open localhost, logged in as this PC's user via a one-time code.
         from .hangout import CODE_SECONDS
         cfg, db = _db()
