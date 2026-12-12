@@ -13,14 +13,14 @@
   --bg0: #0b0804; --bg1: #140e06; --bg2: #1c140a; --bg3: #2e2210; --deep: #100b04;
   --line: #3a2a14; --line2: #5a4120; --text: #ffd391; --text2: #d9b27a; --muted: #b8935c;
   --accent: #ffb642; --accent-dim: #8a5d1c; --ok: #8fe7ad; --warn: #d8321e; --warn-text: #ff7a5c;
-  --teal: #7ec9d6; --teal-dim: #2f5c63; --on-accent: #1a1206; --av-text: #1a1206; --av-e: #8a5d1c; --av-c: #5a4120;
+  --teal: #7ec9d6; --teal-dim: #2f5c63; --on-accent: #1a1206; --av-text: #ffd391; --av-e: #3a2a10; --av-c: #2a1d0b;
   --on-bg: #3a1a10; --leave-hover: #3a1a10; --hover: #241a0c; --ro-line: #3a2a14; --scrim: rgba(5, 3, 1, .86);
   --panel: #100b04; --panel-2: #1a1208; --edge: rgba(255, 182, 66, .55); --focus: #ffe08a;
   --mono: "Share Tech Mono", Consolas, "Cascadia Mono", monospace; --sans: "Share Tech Mono", Consolas, monospace;
   --shadow: 2px 2px 0 #000;
   color-scheme: dark;
 }
-[data-theme="hud"] body { background: #0b0804 url("backdrop.webp") center / cover no-repeat fixed; font: 14px/1.45 var(--mono); color: var(--text); }
+[data-theme="hud"] body { background: #0b0804 url("backdrop.webp") center / cover no-repeat; font: 14px/1.45 var(--mono); color: var(--text); }
 [data-theme="hud"] ::selection { background: var(--accent); color: var(--on-accent); }
 [data-theme="hud"] :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 [data-theme="hud"] .lbl { color: var(--muted); letter-spacing: .1em; }
@@ -142,13 +142,13 @@
 [data-theme="hud"] .micpill { background: #b8261a; color: #fff; border: 0; }
 
 /* the mic meter: mic icon + 16 green LEDs + a peak LED */
-[data-theme="hud"] .hud-vu { display: flex; align-items: center; gap: 6px; padding: 10px 12px 4px; }
+[data-theme="hud"] .hud-vu { contain: layout paint; display: flex; align-items: center; gap: 6px; padding: 10px 12px 4px; }
 [data-theme="hud"] .vu-ic { width: 14px; height: 14px; flex: none; background: currentColor; color: var(--ok);
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6'%3E%3Crect x='5.5' y='1.5' width='5' height='8'/%3E%3Cpath d='M3 8a5 5 0 0 0 10 0M8 13v2'/%3E%3C/svg%3E") center / contain no-repeat;
           mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6'%3E%3Crect x='5.5' y='1.5' width='5' height='8'/%3E%3Cpath d='M3 8a5 5 0 0 0 10 0M8 13v2'/%3E%3C/svg%3E") center / contain no-repeat; }
 [data-theme="hud"] .vu-leds { display: flex; gap: 2px; padding: 2px; background: #050302; border: 1px solid #2a1d0b; }
 [data-theme="hud"] .vu-leds i { width: 6px; height: 12px; background: #16210f; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04); }
-[data-theme="hud"] .vu-leds i.on { background: radial-gradient(ellipse at 50% 30%, #d6ffe2 0, #8fe7ad 45%, #3f9a63 100%); box-shadow: 0 0 4px rgba(143, 231, 173, .55); }
+[data-theme="hud"] .vu-leds i.on { background: linear-gradient(#d6ffe2, #8fe7ad 45%, #3f9a63); }
 [data-theme="hud"] .vu-leds i.pk { background: #8fe7ad; }
 [data-theme="hud"] .vu-t { font: 10px/1 var(--mono); letter-spacing: .1em; color: var(--muted); white-space: nowrap; overflow: hidden; }
 [data-theme="hud"] .hud-vu.vu-out .vu-ic, [data-theme="hud"] .hud-vu.vu-wait .vu-ic { color: #6b5a3a; }

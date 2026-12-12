@@ -1,7 +1,7 @@
 /* Disnuts HUD look (the default; Settings > Display > Classic look turns it off).
    Runs once after app.js and only moves the app's own controls into the HUD's three columns, so every
    button keeps its id and its wiring in app.js. Adds the mic level meter and the server menu.
-   Costs nothing at rest: no animation loop; the meter ticks at 20 fps only while you're in voice with
+   Costs nothing at rest: no animation loop; the meter ticks at 15 fps only while you're in voice with
    the window in front, and the voice card's ping / timer copy once a second in front only. */
 (function () {
   "use strict";
@@ -160,7 +160,7 @@
     if (lv >= pk || now - pkAt > 800) { pk = lv; pkAt = now; }
     paint(lv, pk > lv ? pk - 1 : -1);
   }
-  function startVu() { if (!vuTimer) vuTimer = setInterval(vuTick, 50); }
+  function startVu() { if (!vuTimer) vuTimer = setInterval(vuTick, 66); }
   function stopVu() { clearInterval(vuTimer); vuTimer = 0; if (!D.inVoice) setMode("out", "NOT IN VOICE"); }
   function everySecond() {
     syncCard(); status();
