@@ -372,6 +372,7 @@ function connect() {
     else if (m.type === "pong") { rtt = Math.round(performance.now() - m.t); updateReadout(); }
     else if (m.type === "hello" || m.type === "version") onServerVersion(m);
     else if (m.type === "error") { toast(m.error); if (m.logged_out) { leaveVoice(true); setTimeout(function () { location.replace("/"); }, 1200); } }
+    if (window.DisnutsXP) window.DisnutsXP.onSocket(m);   // kit/xp.js: reactions + EBT-REWARDS
   };
   ws.onclose = function () { if (sock === ws) sockLost(); };
 }

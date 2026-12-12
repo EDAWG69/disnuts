@@ -459,7 +459,7 @@ class WebFiles:
 
     `version()` is a short hash over the files being served; it changes when a hotfix lands, and
     the web app shows "new version available" when the hash it was loaded with is stale."""
-    NAMES = ("app.html", "app.js", "app.css", "kit/hud.css", "kit/hud.js")
+    NAMES = ("app.html", "app.js", "app.css", "kit/hud.css", "kit/hud.js", "kit/xp.css", "kit/xp.js")
 
     def __init__(self, override: Path | None):
         self.override = Path(override) if override else None
