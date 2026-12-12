@@ -1,7 +1,7 @@
 /* Disnuts UI kit: tokens, themes, depth levels and components.
    Everything is prefixed k- so it can sit next to app.css without clashes.
    Settings live as attributes on <html> (kit.js sets them):
-     data-theme  = hotlunch | tonka | koolaid | wizard | nightshift
+     data-theme  = hotlunch | cayman | bahamas | yacht | rum | laundromat
      data-depth  = 0 (flat) | 1 (bevel) | 2 (deep)
      data-crt    = on | off      data-graffiti = on | off
      data-text   = s | m | l
@@ -30,37 +30,46 @@
   --k-bar1:#2a2f27; --k-bar2:#151813; --k-btn1:#3a4235; --k-btn2:#22271f; --k-btn-hi:#59654f;
   --k-tick:#060706; --k-xp1:#b8f25a; --k-xp2:#6aa51c;
 }
-[data-theme=tonka]{
-  --k-page:#0b0905; --k-page-glow:#3a2e10;
-  --k-bg1:#1d1a12; --k-bg2:#262115; --k-well:#100d07; --k-line:#3a3217; --k-hi:#5a4a1c;
-  --k-txt:#f1e6c8; --k-dim:#b5a77f; --k-bright:#fff6dc;
-  --k-acc:#ffc21a; --k-acc2:#ff8a2a; --k-acc-ink:#1d1300; --k-glow:#ffc21a;
-  --k-bar1:#3a3216; --k-bar2:#1a160b; --k-btn1:#4a3f1a; --k-btn2:#2a2410; --k-btn-hi:#76632a;
-  --k-tick:#0c0a04; --k-xp1:#ffd85a; --k-xp2:#d99400;
+/* five "financial crimes in the Caribbean" themes: base colours from the approved mockup (26) */
+[data-theme=cayman]{
+  --k-page:#051316; --k-page-glow:#145360;
+  --k-bg1:#0f2226; --k-bg2:#132f34; --k-well:#081315; --k-line:#173c43; --k-hi:#1f5560;
+  --k-txt:#e7f7f5; --k-dim:#a0b1b1; --k-bright:#f3fbfa;
+  --k-acc:#3fe0d0; --k-acc2:#f4d58d; --k-acc-ink:#081b19; --k-glow:#3fe0d0;
+  --k-bar1:#174048; --k-bar2:#0a1a1d; --k-btn1:#1a4852; --k-btn2:#102d32; --k-btn-hi:#47757e;
+  --k-tick:#050d0e; --k-xp1:#79e9de; --k-xp2:#2c9d92;
 }
-[data-theme=koolaid]{
-  --k-page:#0c0509; --k-page-glow:#3a1030;
-  --k-bg1:#1e0f1a; --k-bg2:#2a1424; --k-well:#12060f; --k-line:#3d1a33; --k-hi:#5a2149;
-  --k-txt:#ffe3f3; --k-dim:#d09bbd; --k-bright:#fff4fa;
-  --k-acc:#ff4f96; --k-acc2:#4fd8ff; --k-acc-ink:#24000f; --k-glow:#ff3d8b;
-  --k-bar1:#3a1430; --k-bar2:#170812; --k-btn1:#4c1a3e; --k-btn2:#2a0e22; --k-btn-hi:#7a2e64;
-  --k-tick:#0d0309; --k-xp1:#ff8cc0; --k-xp2:#e0206e;
+[data-theme=bahamas]{
+  --k-page:#0d0408; --k-page-glow:#4a1838;
+  --k-bg1:#22101a; --k-bg2:#341727; --k-well:#13090e; --k-line:#461e34; --k-hi:#6a2c4e;
+  --k-txt:#ffeef6; --k-dim:#b6a5ad; --k-bright:#fff6fa;
+  --k-acc:#ff6fb5; --k-acc2:#5fe08a; --k-acc-ink:#1f0d16; --k-glow:#ff6fb5;
+  --k-bar1:#3e1830; --k-bar2:#170910; --k-btn1:#50203c; --k-btn2:#2a1020; --k-btn-hi:#885370;
+  --k-tick:#0c0408; --k-xp1:#ff9acb; --k-xp2:#b24e7f;
 }
-[data-theme=wizard]{
-  --k-page:#050a07; --k-page-glow:#173222;
-  --k-bg1:#101a14; --k-bg2:#16241b; --k-well:#08100b; --k-line:#203a29; --k-hi:#2c4a36;
-  --k-txt:#dfeedd; --k-dim:#9dbb9f; --k-bright:#f1fbef;
-  --k-acc:#7cd67a; --k-acc2:#c9a0ff; --k-acc-ink:#04140a; --k-glow:#c9a0ff;
-  --k-bar1:#1d3325; --k-bar2:#0a120d; --k-btn1:#25402f; --k-btn2:#142219; --k-btn-hi:#3d6649;
-  --k-tick:#040805; --k-xp1:#a8ec8f; --k-xp2:#3f9d4a;
+[data-theme=yacht]{
+  --k-page:#04060c; --k-page-glow:#1d2c55;
+  --k-bg1:#0e1526; --k-bg2:#151e36; --k-well:#080c15; --k-line:#1c2846; --k-hi:#2a3a66;
+  --k-txt:#eef2ff; --k-dim:#a4a9b7; --k-bright:#f6f8ff;
+  --k-acc:#e6c15a; --k-acc2:#ffffff; --k-acc-ink:#1c170b; --k-glow:#e6c15a;
+  --k-bar1:#1b2747; --k-bar2:#080c17; --k-btn1:#212f53; --k-btn2:#121a2f; --k-btn-hi:#515f85;
+  --k-tick:#04060c; --k-xp1:#eed48c; --k-xp2:#a1873f;
 }
-[data-theme=nightshift]{
-  --k-page:#05070b; --k-page-glow:#1a2236;
-  --k-bg1:#11141c; --k-bg2:#181c27; --k-well:#090b10; --k-line:#222a3b; --k-hi:#2f3a52;
-  --k-txt:#d6def0; --k-dim:#97a3bf; --k-bright:#f2f6ff;
-  --k-acc:#5ab0ff; --k-acc2:#ffd166; --k-acc-ink:#020d1c; --k-glow:#5ab0ff;
-  --k-bar1:#222a3b; --k-bar2:#0c0f16; --k-btn1:#2a3448; --k-btn2:#171d2a; --k-btn-hi:#45526e;
-  --k-tick:#03050a; --k-xp1:#8fcaff; --k-xp2:#2f7fd6;
+[data-theme=rum]{
+  --k-page:#0c0703; --k-page-glow:#4a2e12;
+  --k-bg1:#1f150c; --k-bg2:#2e1f10; --k-well:#110c07; --k-line:#3c2915; --k-hi:#5a3d1e;
+  --k-txt:#f5e6cc; --k-dim:#aea18d; --k-bright:#faf2e6;
+  --k-acc:#f0a531; --k-acc2:#e7d3a8; --k-acc-ink:#1d1406; --k-glow:#f0a531;
+  --k-bar1:#3b2714; --k-bar2:#140d06; --k-btn1:#473018; --k-btn2:#281a0d; --k-btn-hi:#795f41;
+  --k-tick:#0a0603; --k-xp1:#f4c06f; --k-xp2:#a87422;
+}
+[data-theme=laundromat]{
+  --k-page:#040a07; --k-page-glow:#1d4a3a;
+  --k-bg1:#10201a; --k-bg2:#182e26; --k-well:#09120e; --k-line:#203d32; --k-hi:#2f5a4a;
+  --k-txt:#f1fff8; --k-dim:#a7b5af; --k-bright:#f8fffc;
+  --k-acc:#7dffb2; --k-acc2:#8fd3ff; --k-acc-ink:#0f1f15; --k-glow:#8fd3ff;
+  --k-bar1:#1d3a2f; --k-bar2:#08120e; --k-btn1:#24473a; --k-btn2:#12261e; --k-btn-hi:#567b6d;
+  --k-tick:#040907; --k-xp1:#a4ffc9; --k-xp2:#58b27d;
 }
 
 /* depth: one set of shadows every component reads */

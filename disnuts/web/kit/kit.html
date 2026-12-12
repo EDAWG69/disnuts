@@ -35,7 +35,7 @@
   </nav>
   <span class="k-spacer"></span>
   <span class="k-graf" aria-hidden="true">mop squad 4 life</span>
-  <button class="k-btn k-btn--sm" type="button" data-k-open="theme-panel" aria-expanded="true" data-tip="Themes and display" data-tip-pos="bottom">&#127912; Theme</button>
+  <button class="k-btn k-btn--sm" type="button" data-k-open="theme-panel" aria-controls="theme-panel" aria-expanded="false" data-tip="Themes and display" data-tip-pos="bottom">&#127912; Themes</button>
   <button class="k-userchip" type="button" data-k-menu="user-menu"><span class="k-avatar js-me"></span><span class="js-me-name">janitor_joe</span><span class="k-caret" aria-hidden="true">&#9660;</span></button>
 </header>
 
@@ -241,14 +241,15 @@
 </main>
 
 <!-- theme panel: docked beside the main window so it never covers its controls -->
-<aside class="k-win k-dock" id="theme-panel" aria-label="Themes">
+<aside class="k-win k-dock" id="theme-panel" aria-label="Themes" hidden>
   <div class="k-win-hd"><h2 class="k-win-title">Themes</h2><button class="k-x" type="button" aria-label="Close themes" data-k-close>&#10005;</button></div>
   <div class="k-themes" role="radiogroup" aria-label="Theme">
     <button class="k-th" type="button" role="radio" data-k-theme="hotlunch"><span class="k-th-pv" style="background:#171a16"><i style="background:#2a2f27"></i><b><u style="background:#d8cfb8"></u><u style="background:#d8cfb8"></u><u style="background:#9be22d"></u></b></span><span class="k-th-n">HOT LUNCH</span><span class="k-th-d">stall grime, mystery meat</span></button>
-    <button class="k-th" type="button" role="radio" data-k-theme="tonka"><span class="k-th-pv" style="background:#1d1a12"><i style="background:#3a3216"></i><b><u style="background:#ffc21a"></u><u style="background:#ffc21a"></u><u style="background:#ff8a2a"></u></b></span><span class="k-th-n">TONKA</span><span class="k-th-d">yellow steel, sandbox</span></button>
-    <button class="k-th" type="button" role="radio" data-k-theme="koolaid"><span class="k-th-pv" style="background:#1e0f1a"><i style="background:#3a1430"></i><b><u style="background:#ff4f96"></u><u style="background:#ff4f96"></u><u style="background:#4fd8ff"></u></b></span><span class="k-th-n">KOOL-AID</span><span class="k-th-d">oh yeah. sugar rush</span></button>
-    <button class="k-th" type="button" role="radio" data-k-theme="wizard"><span class="k-th-pv" style="background:#101a14"><i style="background:#1d3325"></i><b><u style="background:#7cd67a"></u><u style="background:#7cd67a"></u><u style="background:#c9a0ff"></u></b></span><span class="k-th-n">FOREST WIZARD</span><span class="k-th-d">moss, mushrooms, magic</span></button>
-    <button class="k-th" type="button" role="radio" data-k-theme="nightshift"><span class="k-th-pv" style="background:#11141c"><i style="background:#222a3b"></i><b><u style="background:#5ab0ff"></u><u style="background:#5ab0ff"></u><u style="background:#ffd166"></u></b></span><span class="k-th-n">NIGHT SHIFT</span><span class="k-th-d">3am gas station glow</span></button>
+    <button class="k-th" type="button" role="radio" data-k-theme="cayman"><span class="k-th-pv" style="background:#0f2226"><i style="background:#174048"></i><b><u style="background:#3fe0d0"></u><u style="background:#3fe0d0"></u><u style="background:#f4d58d"></u></b></span><span class="k-th-n">CAYMAN SHELL CO.</span><span class="k-th-d">turquoise water, zero employees</span></button>
+    <button class="k-th" type="button" role="radio" data-k-theme="bahamas"><span class="k-th-pv" style="background:#22101a"><i style="background:#3e1830"></i><b><u style="background:#ff6fb5"></u><u style="background:#ff6fb5"></u><u style="background:#5fe08a"></u></b></span><span class="k-th-n">BAHAMAS WIRE TRANSFER</span><span class="k-th-d">flamingo pink, very legal</span></button>
+    <button class="k-th" type="button" role="radio" data-k-theme="yacht"><span class="k-th-pv" style="background:#0e1526"><i style="background:#1b2747"></i><b><u style="background:#e6c15a"></u><u style="background:#e6c15a"></u><u style="background:#ffffff"></u></b></span><span class="k-th-n">OFFSHORE YACHT CLUB</span><span class="k-th-d">registered in a P.O. box</span></button>
+    <button class="k-th" type="button" role="radio" data-k-theme="rum"><span class="k-th-pv" style="background:#1f150c"><i style="background:#3b2714"></i><b><u style="background:#f0a531"></u><u style="background:#f0a531"></u><u style="background:#e7d3a8"></u></b></span><span class="k-th-n">RUM RUNNER LEDGER</span><span class="k-th-d">two sets of books</span></button>
+    <button class="k-th" type="button" role="radio" data-k-theme="laundromat"><span class="k-th-pv" style="background:#10201a"><i style="background:#1d3a2f"></i><b><u style="background:#7dffb2"></u><u style="background:#7dffb2"></u><u style="background:#8fd3ff"></u></b></span><span class="k-th-n">LAUNDROMAT PARADISE</span><span class="k-th-d">it came out super clean</span></button>
   </div>
   <div class="k-setrow">Depth<div class="k-seg" data-k-setting="depth" aria-label="Depth"><button data-value="0">FLAT</button><button data-value="1">BEVEL</button><button data-value="2">DEEP</button></div></div>
   <div class="k-setrow">CRT scanlines<button class="k-switch" data-k-setting="crt" aria-label="CRT scanlines"></button></div>
@@ -262,7 +263,7 @@
 <!-- ================= MENUS + DIALOG ================= -->
 <div class="k-menu" id="user-menu" hidden>
   <button class="k-menu-item" type="button" data-value="avatars">&#127183; Change avatar</button>
-  <button class="k-menu-item" type="button" data-value="theme">&#127912; Theme <kbd>T</kbd></button>
+  <button class="k-menu-item" type="button" data-value="theme">&#127912; Themes <kbd>T</kbd></button>
   <button class="k-menu-item" type="button" data-value="parts">&#128295; Kit parts</button>
   <div class="k-menu-sep" role="separator"></div>
   <button class="k-menu-item k-menu-item--danger" type="button" data-value="signout">Sign out</button>
@@ -393,11 +394,11 @@
   document.getElementById("user-menu").addEventListener("k:menu", function (e) {
     var v = e.detail.value;
     if (v === "avatars" || v === "parts") document.getElementById("tab-" + v).click();
-    if (v === "theme") { var p = document.getElementById("theme-panel"); p.hidden = false; p.querySelector("[data-k-theme]").focus(); }
+    if (v === "theme") K.panel("theme-panel", true);
     if (v === "signout") K.toast("Signed out (demo)");
   });
   document.addEventListener("keydown", function (e) {
-    if (e.key === "t" && !e.ctrlKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { var p = document.getElementById("theme-panel"); p.hidden = !p.hidden; }
+    if (e.key === "t" && !e.ctrlKey && !e.altKey && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) K.panel("theme-panel");
   });
 
   /* tabs <-> #hash so a view can be linked */

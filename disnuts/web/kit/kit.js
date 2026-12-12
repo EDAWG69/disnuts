@@ -1,12 +1,12 @@
 /* Disnuts UI kit behaviours. Plain JS, no frameworks, no network.
    Load it in <head> (not deferred) so saved theme settings apply before first paint:
      link kit/kit.css, then a plain script tag for kit/kit.js
-   Public API: window.DisnutsKit = {settings, set, toast, confirm, openMenu, closeMenus, avatar, init}
+   Public API: window.DisnutsKit = {settings, set, toast, confirm, panel, openMenu, closeMenus, avatar, init}
    Markup hooks (all optional, bound on DOMContentLoaded and by DisnutsKit.init(root)):
      [data-k-tabs]            tab strip; each .k-tab has aria-controls="panelId"
      .k-seg                   segmented radio group; data-k-setting="depth" binds a setting
      .k-switch                role=switch toggle; data-k-setting="crt" binds a setting
-     [data-k-theme="koolaid"] theme card / button
+     [data-k-theme="cayman"]  theme card / button
      .k-range                 keeps the filled track (--k-fill) and an <output for=id> in step
      [data-k-open="id"]       opens <dialog id> (modal) or shows a [hidden] panel
      [data-k-close]           closes its dialog / .k-win / .k-float
@@ -21,7 +21,7 @@
   var KEY = "disnuts.kit.v1";
   var DEFAULTS = { theme: "hotlunch", depth: "1", crt: "off", graffiti: "on", text: "m", motion: "on" };
   var ALLOWED = {
-    theme: ["hotlunch", "tonka", "koolaid", "wizard", "nightshift"],
+    theme: ["hotlunch", "cayman", "bahamas", "yacht", "rum", "laundromat"],
     depth: ["0", "1", "2"], crt: ["on", "off"], graffiti: ["on", "off"], text: ["s", "m", "l"], motion: ["on", "off"]
   };
   var root = document.documentElement;
@@ -74,6 +74,16 @@
   function setRadio(b, on) { b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; }
   function valueOf(b) { return b.getAttribute("data-value") || b.value || b.textContent.trim(); }
   function fire(el, name, detail) { el.dispatchEvent(new CustomEvent(name, { bubbles: true, detail: detail })); }
+
+  /* ---------- panels: show/hide a [hidden] panel and keep its opener buttons in step ---------- */
+  function togglePanel(el, show) {
+    if (typeof el === "string") el = $(el);
+    if (!el) return;
+    el.hidden = show === undefined ? !el.hidden : !show;
+    if (el.id) each(document, '[data-k-open="' + el.id + '"]', function (b) { b.setAttribute("aria-expanded", String(!el.hidden)); });
+    fire(el, el.hidden ? "k:closed" : "k:opened", {});
+    if (!el.hidden) { var f = el.querySelector('[aria-checked="true"],button,input,select'); if (f) f.focus(); }
+  }
 
   /* ---------- tabs ---------- */
   function selectTab(tab, focus) {
@@ -310,14 +320,14 @@
     if (op) {
       var target = $(op.getAttribute("data-k-open"));
       if (target && target.tagName === "DIALOG") target.showModal();
-      else if (target) { target.hidden = !target.hidden; op.setAttribute("aria-expanded", String(!target.hidden)); }
+      else if (target) togglePanel(target);
     }
 
     var cl = t.closest("[data-k-close]");
     if (cl) {
       var dlg = cl.closest("dialog");
       if (dlg) dlg.close(cl.value || "");
-      else { var w = cl.closest(".k-float,.k-win"); if (w) { w.hidden = true; fire(w, "k:closed", {}); } }
+      else { var w = cl.closest(".k-dock,.k-float,.k-win"); if (w) togglePanel(w, false); }
     }
 
     var mb = t.closest("[data-k-menu]");
@@ -377,7 +387,7 @@
   addEventListener("scroll", function () { closeMenus(); }, true);
 
   window.DisnutsKit = {
-    settings: settings, set: set, toast: toast, confirm: confirmDialog,
+    settings: settings, set: set, toast: toast, confirm: confirmDialog, panel: togglePanel,
     openMenu: openMenu, closeMenus: closeMenus, init: init,
     avatar: { render: renderAvatar, random: randomAvatar, fromFile: imageToAvatar, url: avatarURL, presets: PRESETS, list: AV_LIST }
   };
