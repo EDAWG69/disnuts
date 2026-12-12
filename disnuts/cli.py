@@ -102,6 +102,8 @@ def cmd_serve(args):
         cfg.low_priority = False
     if args.http:
         cfg.tls = False
+    if getattr(args, "all_interfaces", False):
+        cfg.host = "0.0.0.0"
     run_server(cfg)
 
 
@@ -383,9 +385,18 @@ def _registry(args):
 
 
 def _apply_or_elevate(reg) -> bool:
-    """Apply the conf to the running tunnel: directly when admin, else via one UAC prompt."""
-    from .tunnel import is_admin, run_elevated
+    """Apply the conf to the running tunnel: directly when admin, else via one UAC prompt.
+    On a Linux host the root network service applies it; this only waits for it."""
     from .wg import apply_conf
+    if os.name != "nt":
+        try:
+            apply_conf(reg.conf, reg.settings["interface"])
+        except SystemExit as e:
+            print(f"NOT applied yet. {e.code}")
+            return False
+        print(f"Applied to the private network '{reg.settings['interface']}'.")
+        return True
+    from .tunnel import is_admin, run_elevated
     if is_admin():
         apply_conf(reg.conf, reg.settings["interface"])
         print(f"Applied to the running tunnel '{reg.settings['interface']}'.")
@@ -466,9 +477,13 @@ def cmd_devices(args):
 
 
 def cmd_apply_wg(args):
-    from .tunnel import is_admin
     from .wg import apply_conf
     reg = _registry(args)
+    if os.name != "nt":
+        apply_conf(reg.conf, reg.settings["interface"])
+        print(f"Applied {reg.conf} to the private network '{reg.settings['interface']}'.")
+        return
+    from .tunnel import is_admin
     if not is_admin():
         raise SystemExit("This needs admin: open Terminal (Admin) and run it again.")
     apply_conf(reg.conf, reg.settings["interface"])
@@ -690,7 +705,7 @@ def menu():
                     print(f"Saved {dest} (checksum OK)")
             elif choice == "5":
                 print("Starting the server. Close this window or press Ctrl+C to stop it.")
-                cmd_serve(argparse.Namespace(port=None, normal_priority=False, http=False))
+                cmd_serve(argparse.Namespace(port=None, normal_priority=False, http=False, all_interfaces=False))
             elif choice == "6":
                 cmd_invite(argparse.Namespace(minutes=None))
             elif choice == "7":
@@ -718,6 +733,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("serve", help="run the server (host)")
     s.add_argument("--port", type=int, help=f"port (default from server.toml, normally {DEFAULT_PORT})")
     s.add_argument("--normal-priority", action="store_true", help="don't lower CPU priority")
+    s.add_argument("--all-interfaces", action="store_true",
+                   help="listen on every network card (0.0.0.0), not only 127.0.0.1 and the private network")
     s.add_argument("--http", action="store_true", help="plain HTTP, no certificate (local testing only)")
     s.set_defaults(func=cmd_serve)
 

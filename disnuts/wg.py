@@ -130,6 +130,11 @@ def default_conf_path() -> Path:
     env = os.environ.get("DISNUTS_WG_CONF")
     if env:
         return Path(env)
+    if os.name != "nt":
+        # Debian/Ubuntu host: next to the server's data (/var/lib/disnuts/wireguard/disnuts.conf for
+        # the service); deploy/disnuts-wg.py, run by systemd as root, loads it into the interface.
+        from .config import home
+        return home() / "wireguard" / "disnuts.conf"
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "Programs" / "Disnuts" / "wireguard" / "disnuts.conf"
 
@@ -209,8 +214,39 @@ def wg_exe() -> Path:
     raise SystemExit("wg.exe not found: install WireGuard for Windows on the host.")
 
 
+def applied_stamp() -> Path:
+    """Linux host: deploy/disnuts-wg.py writes the SHA-256 of the .conf it loaded here."""
+    return Path(os.environ.get("DISNUTS_WG_APPLIED") or "/run/disnuts-wg/applied")
+
+
+def apply_via_helper(conf: Path, wait: float = 20.0, poll: float = 0.25):
+    """Linux host: the root helper (systemd path unit) applies the .conf whenever it changes; wait
+    until it has loaded exactly this file. The Disnuts user itself never needs root."""
+    stamp = applied_stamp()
+    if not stamp.parent.exists():
+        raise SystemExit("The Disnuts network service isn't installed on this machine "
+                         "(run setup.sh or deploy/install-debian.sh as root).")
+    deadline = time.monotonic() + wait
+    while True:
+        want = hashlib.sha256(Path(conf).read_bytes()).hexdigest()
+        try:
+            got = stamp.read_text(encoding="ascii").strip()
+        except OSError:
+            got = ""
+        if got == want:
+            return
+        if time.monotonic() > deadline:
+            raise SystemExit("The change is saved but the private network hasn't picked it up yet. "
+                             "Check: systemctl status disnuts-wg disnuts-wg-apply")
+        time.sleep(poll)
+
+
 def apply_conf(conf: Path, interface: str):
-    """Push the .conf's keys and peers to the running tunnel without dropping anyone. Needs admin."""
+    """Push the .conf's keys and peers to the running tunnel without dropping anyone. Needs admin
+    on Windows; on a Linux host the root helper does it (apply_via_helper)."""
+    if os.name != "nt":
+        apply_via_helper(conf)
+        return
     stripped = strip_conf(Path(conf).read_text(encoding="utf-8"))
     fd, tmp = tempfile.mkstemp(suffix=".conf")
     try:

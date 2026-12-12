@@ -836,6 +836,9 @@ class DB:
         return [c["name"] for c in self.channels() if c["kind"] == "voice"]
 
     # ---- clips -----------------------------------------------------------
+    def clips_total_bytes(self) -> int:
+        return int(self.conn.execute("SELECT COALESCE(SUM(size), 0) FROM clips").fetchone()[0])
+
     def add_clip(self, clip_id, filename, size, sha256, uploader, channel) -> dict:
         now = time.time()
         self.conn.execute(

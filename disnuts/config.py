@@ -48,8 +48,10 @@ def home() -> Path:
 
 DEFAULT_SERVER_TOML = f"""# Disnuts server settings. Restart the server after editing.
 
-# 0.0.0.0 = listen on every network card. Reach it over your own VPN (e.g. WireGuard).
-host = "0.0.0.0"
+# "auto" = listen only on 127.0.0.1 and this machine's Disnuts private-network address
+# (from the WireGuard .conf), so nobody on your LAN or the internet can reach it.
+# "0.0.0.0" = every network card (the old default; same as `disnuts serve --all-interfaces`).
+host = "auto"
 
 # {DEFAULT_PORT} avoids OBS, Plex (32400), Jellyfin (8096), Sunshine (47984-48010)
 # and RTMP (1935). Change it if something else already uses it.
@@ -57,6 +59,12 @@ port = {DEFAULT_PORT}
 
 # Messages database and uploaded clips. Relative paths are inside this folder.
 data_dir = "data"
+
+# Clips: the largest single upload, the total space all clips may use, and how much disk
+# space to always leave free (GB). 0 for max_clip_gb or clips_total_gb = no limit.
+max_clip_gb = 8
+clips_total_gb = 100
+keep_free_gb = 2
 
 # How long a `disnuts invite` code stays valid.
 invite_minutes = 30
@@ -86,7 +94,7 @@ web_dir = ""
 
 @dataclass
 class ServerConfig:
-    host: str = "0.0.0.0"
+    host: str = "auto"
     port: int = DEFAULT_PORT
     data_dir: Path = Path("data")
     invite_minutes: float = 30
@@ -96,6 +104,9 @@ class ServerConfig:
     public_url: str = ""
     path: Path | None = None
     web_dir: Path | None = None   # hotfix folder for the web app (None = only the built-in files)
+    max_clip_gb: float = 8
+    clips_total_gb: float = 100
+    keep_free_gb: float = 2
 
     @property
     def tls_dir(self) -> Path:
@@ -126,6 +137,11 @@ def load_server_config(create: bool = True) -> ServerConfig:
     data = Path(str(raw.get("data_dir", "data"))).expanduser()
     cfg.data_dir = data if data.is_absolute() else (path.parent / data)
     cfg.invite_minutes = float(raw.get("invite_minutes", cfg.invite_minutes))
+    for k in ("max_clip_gb", "clips_total_gb", "keep_free_gb"):
+        try:
+            setattr(cfg, k, max(0.0, float(raw.get(k, getattr(cfg, k)))))
+        except (TypeError, ValueError):
+            pass
     cfg.low_priority = bool(raw.get("low_priority", cfg.low_priority))
     cfg.tls = bool(raw.get("tls", cfg.tls))
     hosts = raw.get("tls_hosts", [])
@@ -137,15 +153,47 @@ def load_server_config(create: bool = True) -> ServerConfig:
     return cfg
 
 
+def network_address() -> str | None:
+    """This machine's address on the Disnuts private network (from the host WireGuard .conf), if any."""
+    try:
+        from .wg import Registry, default_conf_path
+        reg = Registry(default_conf_path())
+        if not reg.conf.exists():
+            return None
+        return reg.info()["address"]
+    except (Exception, SystemExit):  # a broken or unreadable .conf must never stop the server
+        return None
+
+
+def listen_addresses(cfg: ServerConfig) -> list[str]:
+    """What the server binds: host = "auto" means loopback + the private-network address."""
+    h = (cfg.host or "").strip()
+    if h.lower() not in ("", "auto"):
+        return [a.strip() for a in h.split(",") if a.strip()]
+    out = ["127.0.0.1"]
+    wg = network_address()
+    if wg and wg not in out:
+        out.append(wg)
+    return out
+
+
 def base_url(cfg: ServerConfig) -> str:
-    """The address to put in links: public_url, else this machine's LAN/VPN address."""
+    """The address to put in links: public_url, else the private-network address, else this
+    machine's LAN address (when listening everywhere) or localhost."""
     if cfg.public_url:
         return cfg.public_url
-    from .tls import local_names
-    import ipaddress
-    ips = sorted(n for n in local_names() if _is_v4(n) and not n.startswith("127."))
-    host = ips[0] if ips else "localhost"
-    return f"{'https' if cfg.tls else 'http'}://{host}:{cfg.port}"
+    scheme = "https" if cfg.tls else "http"
+    wg = network_address()
+    if wg:
+        return f"{scheme}://{wg}:{cfg.port}"
+    addrs = listen_addresses(cfg)
+    if "0.0.0.0" in addrs or "::" in addrs:
+        from .tls import local_names
+        ips = sorted(n for n in local_names() if _is_v4(n) and not n.startswith("127."))
+        host = ips[0] if ips else "localhost"
+    else:
+        host = next((a for a in addrs if not a.startswith("127.")), "localhost")
+    return f"{scheme}://{host}:{cfg.port}"
 
 
 def _is_v4(n: str) -> bool:

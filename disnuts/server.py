@@ -185,11 +185,14 @@ async def upload_clip(request):
     name = safe_filename(request.query.get("name") or "clip")
     expected = request.headers.get("X-File-Size")
     expected = int(expected) if expected and expected.isdigit() else None
+    if expected is None and request.content_length is not None:
+        expected = request.content_length
     cfg.clips_dir.mkdir(parents=True, exist_ok=True)
+    room = clip_room(cfg, db)
     if expected is not None:
-        free = shutil.disk_usage(cfg.clips_dir).free
-        if expected > free - 512 * 1024 * 1024:
-            return err(f"server disk is too full for this clip ({human_size(free)} free)", 507)
+        problem = clip_too_big(cfg, room, expected)
+        if problem:
+            return err(problem, 413)
 
     clip_id = secrets.token_hex(4)
     while db.clip(clip_id) or (cfg.clips_dir / f"{clip_id}.bin").exists():
@@ -201,10 +204,19 @@ async def upload_clip(request):
     done = False
     try:
         with open(part, "wb") as f:
+            checked = 0
             async for chunk in request.content.iter_chunked(CHUNK):
+                size += len(chunk)
+                # a client that sent no size (or a wrong one) is held to the same limits while it streams
+                if size > room["max"] or size - checked >= 64 * CHUNK:
+                    if size - checked >= 64 * CHUNK:
+                        room = clip_room(cfg, db)
+                        checked = size
+                    problem = clip_too_big(cfg, room, size)
+                    if problem:
+                        return err(problem, 413)
                 f.write(chunk)
                 hasher.update(chunk)
-                size += len(chunk)
         if expected is not None and size != expected:
             return err(f"upload incomplete: got {size} of {expected} bytes", 400)
         os.replace(part, final)
@@ -223,12 +235,42 @@ async def upload_clip(request):
     return web.json_response({"clip": clip})
 
 
+GB = 1024 ** 3
+
+
+def clip_room(cfg: ServerConfig, db: DB) -> dict:
+    """How much one more clip may use: the per-clip cap, what's left of the clip quota, the disk."""
+    inf = float("inf")
+    used = db.clips_total_bytes()
+    free = shutil.disk_usage(cfg.clips_dir).free - cfg.keep_free_gb * GB
+    quota_left = cfg.clips_total_gb * GB - used if cfg.clips_total_gb else inf
+    return {"max": cfg.max_clip_gb * GB if cfg.max_clip_gb else inf,
+            "quota_left": quota_left, "disk_left": free, "used": used}
+
+
+def clip_too_big(cfg: ServerConfig, room: dict, size: int) -> str | None:
+    """A plain message when a clip of this size doesn't fit, else None."""
+    if size > room["max"]:
+        return (f"That clip is {human_size(size)}. This server takes clips up to {cfg.max_clip_gb:g} GB "
+                "each. Trim it, or ask the host to raise max_clip_gb.")
+    if size > room["quota_left"]:
+        return (f"The server's clip space is full ({human_size(room['used'])} of {cfg.clips_total_gb:g} GB used). "
+                "Delete some old clips, or ask the host to raise clips_total_gb.")
+    if size > room["disk_left"]:
+        return (f"The server's disk is nearly full ({human_size(max(0, room['disk_left']))} left for clips). "
+                "Delete some old clips, or ask the host to free up space.")
+    return None
+
+
 async def list_clips(request):
     try:
         limit = int(request.query.get("limit", 50))
     except ValueError:
         return err("bad limit")
-    return web.json_response({"clips": request.app[DB_KEY].clips(limit)})
+    cfg = request.app[CFG_KEY]
+    return web.json_response({"clips": request.app[DB_KEY].clips(limit),
+                              "limits": {"max_clip_bytes": int(cfg.max_clip_gb * GB) if cfg.max_clip_gb else None,
+                                         "total_bytes": int(cfg.clips_total_gb * GB) if cfg.clips_total_gb else None}})
 
 
 async def download_clip(request):
@@ -398,21 +440,67 @@ def lower_priority():
         pass
 
 
+def listen_sockets(addrs: list[str], port: int) -> tuple[list, list[str]]:
+    """Bound, listening sockets for each address. An address that isn't up yet (e.g. the private
+    network adapter on Windows before its tunnel starts) is skipped and reported; on Linux it is
+    bound anyway (IP_FREEBIND), so it starts answering as soon as the interface comes up."""
+    import errno
+    import ipaddress as ipa
+    import socket
+    socks, skipped = [], []
+    for a in addrs:
+        ip = ipa.ip_address(a)
+        s = socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if os.name != "nt":
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if not ip.is_loopback and not ip.is_unspecified and sys.platform.startswith("linux"):
+                    s.setsockopt(socket.IPPROTO_IP if ip.version == 4 else socket.IPPROTO_IPV6,
+                                 getattr(socket, "IP_FREEBIND", 15), 1)
+            s.bind((a, port))
+            s.listen(128)
+            s.setblocking(False)
+        except OSError as e:
+            s.close()
+            if (e.errno == errno.EADDRNOTAVAIL or getattr(e, "winerror", None) == 10049) and not ip.is_loopback:
+                skipped.append(a)
+                continue
+            for o in socks:
+                o.close()
+            raise
+        socks.append(s)
+    return socks, skipped
+
+
 def run_server(cfg: ServerConfig):
     if cfg.low_priority:
         lower_priority()
-    from .config import base_url
+    from .config import base_url, listen_addresses, network_address
     ctx = None
     if cfg.tls:
         from . import tls
-        ctx = tls.ssl_context(cfg.tls_dir, cfg.tls_hosts)
+        names = tuple(cfg.tls_hosts)
+        wg = network_address()          # the address friends actually use must be in the certificate
+        if wg:
+            names += (wg,)
+        ctx = tls.ssl_context(cfg.tls_dir, names)
+    addrs = listen_addresses(cfg)
+    try:
+        socks, skipped = listen_sockets(addrs, cfg.port)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"Could not open port {cfg.port} on {', '.join(addrs)}: {e}\n"
+                         f"Something else may be using it, or `host` in {cfg.path} is wrong. "
+                         "Change it and try again.")
     app = create_app(cfg)
     print(f"Disnuts server {__version__}")
     print(f"  settings: {cfg.path}")
     print(f"  data:     {cfg.data_dir}")
     if cfg.web_dir and any((cfg.web_dir / n).is_file() for n in auth.WebFiles.NAMES):
         print(f"  web app:  hotfix files from {cfg.web_dir}")
-    print(f"  listening on {cfg.host}:{cfg.port}" + (" (HTTPS, own certificate)" if ctx else " (plain HTTP)")
+    for a in skipped:
+        print(f"  NOT listening on {a} yet (that network isn't up): restart Disnuts once it is")
+    print(f"  listening on {', '.join(a for a in addrs if a not in skipped)} port {cfg.port}"
+          + (" (HTTPS, own certificate)" if ctx else " (plain HTTP)")
           + ("  (low CPU priority)" if cfg.low_priority else ""))
     print(f"  friends open: {base_url(cfg)}/")
     if ctx:
@@ -422,8 +510,7 @@ def run_server(cfg: ServerConfig):
     print("  Make invites with `disnuts invite`. Press Ctrl+C to stop.")
     sys.stdout.flush()
     try:
-        web.run_app(app, host=cfg.host, port=cfg.port, print=None, access_log=None, handle_signals=True,
-                    ssl_context=ctx)
+        web.run_app(app, sock=socks, print=None, access_log=None, handle_signals=True, ssl_context=ctx)
     except OSError as e:
         raise SystemExit(f"Could not open port {cfg.port}: {e}\n"
                          f"Something else is using it. Change `port` in {cfg.path} and try again.")

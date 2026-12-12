@@ -1079,14 +1079,21 @@ $("sendBtn").addEventListener("click", send);
 
 /* ================================================================ CLIPS: upload with progress */
 var clipsTotal = { n: 0, bytes: 0 };
+var clipLimits = {};
 function loadClipsSummary() {
   api("GET", "/api/clips?limit=1000").then(function (j) {
     clipsTotal.n = j.clips.length; clipsTotal.bytes = j.clips.reduce(function (a, c) { return a + c.size; }, 0);
+    if (j.limits) clipLimits = j.limits;
     updateReadout();
   }).catch(function () {});
 }
 var uploadSeq = 0;
 function upload(file) {
+  if (clipLimits.max_clip_bytes && file.size > clipLimits.max_clip_bytes) {
+    toast(file.name + " is " + (file.size / 1073741824).toFixed(1) + " GB. This server takes clips up to " +
+      Math.round(clipLimits.max_clip_bytes / 1073741824) + " GB each.");
+    return;
+  }
   var ch = cur, id = "up" + (++uploadSeq);
   var card = document.createElement("div");
   card.className = "msg"; card.innerHTML = avHTML(ME.name) + '<div><div class="who"><b>' + esc(ME.name) + "</b><time>uploading</time></div>" +
