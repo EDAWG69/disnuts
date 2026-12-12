@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 PREFIX = "DN1-"
+JOIN_URL = "https://edawg69.github.io/disnuts/join#"   # docs/join.html; the code stays in the #fragment
 _CODE_RE = re.compile(r"\bDN(\d+)-[A-Za-z0-9_-]+", re.IGNORECASE)
 
 
@@ -57,10 +58,19 @@ def encode(profile: dict, expires: float | None = None) -> str:
         c["t"] = login["token"]
     if login.get("invite"):
         c["i"] = login["invite"]
+    if login.get("claim"):
+        c["l"] = login["claim"]
+    if profile.get("from"):
+        c["f"] = profile["from"]
     if expires:
         c["x"] = int(expires)
     raw = zlib.compress(json.dumps(c, separators=(",", ":")).encode(), 9)
     return PREFIX + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def link_for(code: str) -> str:
+    """The one-click invite link: a static page that only reads the code from its #fragment."""
+    return JOIN_URL + code
 
 
 def extract(text: str) -> str:
@@ -96,6 +106,8 @@ def _expand(c: dict) -> dict:
         login["token"] = c["t"]
     if c.get("i"):
         login["invite"] = c["i"]
+    if c.get("l"):
+        login["claim"] = c["l"]
     p = {"v": 1, "name": c.get("n"),
          "wg": {"private_key": c.get("k"), "address": c.get("a"), "server_public_key": c.get("p"),
                 "endpoint": c.get("e"), "allowed_ips": c.get("r"), "keepalive": c.get("ka", 25),
@@ -103,6 +115,8 @@ def _expand(c: dict) -> dict:
          "server_url": c.get("s"), "ca_spki": c.get("c"), "login": login}
     if c.get("x"):
         p["expires"] = c["x"]
+    if c.get("f"):
+        p["from"] = c["f"]
     return p
 
 
@@ -131,14 +145,19 @@ def validate(p: dict, expires=None, now: float | None = None) -> dict:
     if u.scheme != "https" or not u.hostname:
         raise InviteError(bad.format("server address"))
     login = p.get("login") or {}
-    if not any(isinstance(login.get(k), str) and login[k] for k in ("token", "invite")):
+    if not any(isinstance(login.get(k), str) and login[k] for k in ("token", "invite", "claim")):
         raise InviteError(bad.format("login"))
+    who = p.get("from")
+    if who is not None and (not isinstance(who, str) or not NAME_RE.match(who)):
+        raise InviteError(bad.format("name"))
     if expires:
         try:
             exp = float(expires)
         except (TypeError, ValueError):
             raise InviteError(bad.format("expiry")) from None
         if exp < (now if now is not None else time.time()):
+            if who:
+                raise InviteError(f"This invite has expired. Ask {who} for a new link.")
             raise InviteError(f"This invite code expired on {datetime.fromtimestamp(exp):%b %d at %H:%M}. "
                               "Ask the host for a new one.")
     return p

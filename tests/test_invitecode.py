@@ -168,16 +168,19 @@ def test_first_run_uses_clipboard_and_menu_skip(profile, isolated):
 
 @pytest.mark.skipif(os.name != "nt", reason="the first-run screen is the Windows exe's")
 def test_main_first_run_then_connect(profile, isolated, monkeypatch):
+    """Generic exe, first start, invite already on the clipboard: used silently, nothing asked."""
+    from disnuts import firstrun
     good = invitecode.encode(profile)
-    answers = iter(["garbage", good])
-    monkeypatch.setattr("builtins.input", lambda _="": next(answers))
+    monkeypatch.setattr(firstrun, "read_clipboard", lambda: "https://edawg69.github.io/disnuts/join#" + good)
+    monkeypatch.setattr("builtins.input", lambda _="": pytest.fail("asked a question"))
+    monkeypatch.setattr(connect, "find_browser", lambda: pytest.fail("opened a window"))
     calls = []
     monkeypatch.setattr(connect, "connect", lambda *a, **k: calls.append(connect.load_profile()) or 0)
     with pytest.raises(SystemExit) as e:
         cli.main([])
     assert e.value.code == 0 and calls == [profile]
-    # next start: the saved profile is used straight away, no question
-    monkeypatch.setattr("builtins.input", lambda _="": pytest.fail("asked again"))
+    # next start: the saved profile is used straight away
+    monkeypatch.setattr(firstrun, "read_clipboard", lambda: pytest.fail("read the clipboard again"))
     with pytest.raises(SystemExit):
         cli.main([])
     assert len(calls) == 2

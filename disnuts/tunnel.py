@@ -124,6 +124,57 @@ def build_config(wg: dict, endpoint_ip: str, endpoint_port: int) -> bytes:
     return buf
 
 
+# ---- input checks (the elevated helper and the SYSTEM service run this on user-supplied files) ----
+_HOST_RE = __import__("re").compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}))*$")
+
+
+def _private_net(n: ipaddress.IPv4Network) -> bool:
+    return (n.is_private and not (n.is_loopback or n.is_link_local or n.is_multicast or n.is_unspecified)) \
+        or n.subnet_of(ipaddress.ip_network("100.64.0.0/10"))
+
+
+def check_wg(w) -> dict:
+    """Validate a profile's "wg" block before it touches a network adapter. Returns a clean copy.
+
+    Only what Disnuts itself produces is accepted: an IPv4 address inside a private /16-/30 network
+    (so the adapter's route can never cover the internet or the local LAN's default route),
+    private allowed networks of /16 or smaller, 32-byte keys, host:port endpoint, sane keepalive/MTU.
+    Raises ValueError."""
+    if not isinstance(w, dict):
+        raise ValueError("bad network settings")
+    out = {"private_key": base64.b64encode(_key(str(w.get("private_key", "")))).decode(),
+           "server_public_key": base64.b64encode(_key(str(w.get("server_public_key", "")))).decode()}
+    itf = ipaddress.ip_interface(str(w.get("address", "")))
+    if itf.version != 4 or not 16 <= itf.network.prefixlen <= 30 or not _private_net(itf.network) \
+            or itf.ip in (itf.network.network_address, itf.network.broadcast_address):
+        raise ValueError("bad network address")
+    out["address"] = str(itf)
+    allowed = w.get("allowed_ips")
+    if not isinstance(allowed, list) or not 1 <= len(allowed) <= 4:
+        raise ValueError("bad allowed networks")
+    nets = []
+    for a in allowed:
+        n = ipaddress.ip_network(str(a), strict=False)
+        if n.version != 4 or n.prefixlen < 16 or not _private_net(n):
+            raise ValueError("allowed networks must be private and /16 or smaller")
+        nets.append(str(n))
+    out["allowed_ips"] = nets
+    host, _, port = str(w.get("endpoint", "")).rpartition(":")
+    if not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError("bad endpoint")
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        if not _HOST_RE.match(host):
+            raise ValueError("bad endpoint") from None
+    out["endpoint"] = f"{host}:{int(port)}"
+    ka, mtu = w.get("keepalive", 25), w.get("mtu", 1420)
+    if not isinstance(ka, int) or not 0 <= ka <= 3600 or not isinstance(mtu, int) or not 1280 <= mtu <= 1500:
+        raise ValueError("bad keepalive or MTU")
+    out["keepalive"], out["mtu"] = ka, mtu
+    return out
+
+
 # ---- the DLL --------------------------------------------------------------------------------
 def dll_path() -> Path:
     arch = {"AMD64": "amd64", "ARM64": "arm64", "x86": "x86"}.get(
@@ -254,12 +305,15 @@ def run_elevated(args: list[str], show: bool = False, wait: bool = False) -> int
     return code.value
 
 
-def wait_for_pid(pid: int):
-    """Block until process pid exits (returns at once if it's already gone)."""
+def wait_for_pid(pid: int, timeout: float | None = None) -> bool:
+    """Block until process pid exits (True; also when it's already gone) or timeout seconds pass (False)."""
     k32 = ctypes.windll.kernel32
     k32.OpenProcess.restype = wintypes.HANDLE
     h = k32.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
     if not h:
-        return
-    k32.WaitForSingleObject(wintypes.HANDLE(h), 0xFFFFFFFF)
-    k32.CloseHandle(wintypes.HANDLE(h))
+        return True
+    try:
+        ms = 0xFFFFFFFF if timeout is None else int(timeout * 1000)
+        return k32.WaitForSingleObject(wintypes.HANDLE(h), ms) == 0
+    finally:
+        k32.CloseHandle(wintypes.HANDLE(h))

@@ -26,13 +26,13 @@ def fake_net(monkeypatch):
     calls = []
     devices = {}
 
-    def do_invite(name):
+    def do_invite(name, pool=None):
         calls.append(("invite", name))
         new = name.lower() not in devices
         devices.setdefault(name.lower(), {"name": name, "ip": f"10.0.0.{len(devices) + 2}"})
         return {"name": name, "ip": devices[name.lower()]["ip"], "new": new, "applied": True, "code": "DN1-test", "expires_at": None}
 
-    def do_remove_device(name):
+    def do_remove_device(name, pool=None):
         calls.append(("remove", name))
         return {"removed": devices.pop(name.lower(), None) is not None, "applied": True}
 
@@ -149,8 +149,12 @@ def test_real_invite_and_remove_paths(tmp_path, monkeypatch):
     assert not again["new"] and len(applied) == 1
     assert [d["name"] for d in hostadmin.list_devices()] == ["alice"]
     assert "10.99.0.1" in hostadmin.host_addresses()        # the host's own VPN address counts as the host PC
-    out = hostadmin.do_remove_device("alice")
-    assert out["removed"] and len(applied) == 2
+    from disnuts.slots import SlotPool
+    pool = SlotPool(conf)
+    out = hostadmin.do_remove_device("alice", pool)
+    assert out["removed"] and out["queued"] and len(applied) == 1     # no admin prompt: queued
+    assert pool.retired_ips() == {"10.99.0.2": "You no longer have access to this Disnuts server."}
+    assert hostadmin.apply_pending(pool) and len(applied) == 2 and pool.retired_ips() == {}
     assert wg.Registry(conf).devices.get("alice") is None
     assert hostadmin.do_remove_device("alice")["removed"] is False
 

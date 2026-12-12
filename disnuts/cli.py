@@ -349,6 +349,39 @@ def cmd_remove_device(args):
         _apply_or_elevate(reg)
 
 
+def cmd_add_slots(args):
+    """Host: register invite slots so members can invite friends without an admin prompt here."""
+    from .hostadmin import HostError, apply_pending
+    from .slots import SlotError, SlotPool
+    reg = _registry(args)
+    pool = SlotPool(reg.conf)
+    try:
+        new = pool.add(reg, args.count)
+    except SlotError as e:
+        raise SystemExit(str(e))
+    print(f"Added {len(new)} invite slots to {reg.conf}.")
+    if args.no_apply:
+        print("Not applied yet: they become usable after `disnuts apply-wg` (as admin) or the next Add slots.")
+        return
+    try:
+        ok = apply_pending(pool, reg)
+    except HostError as e:
+        raise SystemExit(str(e))
+    c = pool.counts()
+    print(f"Free invite slots: {c['free']}" + ("" if ok else " (the new ones work once the change is applied)"))
+
+
+def cmd_slots(args):
+    from .slots import SlotPool
+    reg = _registry(args)
+    c = SlotPool(reg.conf).counts()
+    print(f"invite slots: {c['free']} free, {c['invite']} in open invites, {c['member']} in use by people, "
+          f"{c['retired']} waiting to be removed, {c['unapplied']} not applied yet")
+    if c["pending_cleanup"]:
+        print("Removed people are already refused; `disnuts add-slots` or Settings > People > Clean up "
+              "drops their network keys for good.")
+
+
 def cmd_devices(args):
     reg = _registry(args)
     info = reg.info()
@@ -427,7 +460,7 @@ def cmd_package(args):
 
 def cmd_invite_device(args):
     """Host: `disnuts invite NAME`: add NAME to the network if new, then print their text invite code."""
-    from .invitecode import copy_to_clipboard, encode
+    from .invitecode import copy_to_clipboard, encode, link_for
     reg = _registry(args)
     if args.name.lower() not in reg.devices:
         dev = reg.add(args.name)
@@ -436,6 +469,8 @@ def cmd_invite_device(args):
             _apply_or_elevate(reg)
     dev, profile, lines, expires = _friend_profile(args)
     code = encode(profile, expires)
+    print()
+    print(f"One-click link (send it privately): {link_for(code)}")
     print()
     print(f"Invite code for {dev['name']}. Send it privately, e.g. by text: it holds their network key")
     print("and login, so treat it like a password (don't post it in a group chat or anywhere public).")
@@ -471,6 +506,46 @@ def cmd_use_code(args):
 def cmd_tunnel_up(args):
     from .connect import tunnel_up
     tunnel_up(args.parent, args.profile, args.adapter)
+
+
+def cmd_tunnel_service(args):
+    from .tunsvc import run_service
+    run_service()
+
+
+def cmd_open_link(args):
+    """disnuts://... (and plain join links): the link handler DisnutsSetup registers."""
+    from .config import server_config_path
+    from .firstrun import friendly, hide_console, message_box
+    from .invitecode import InviteError, decode, load_saved_profile, save_profile
+    hide_console()
+    if server_config_path().exists():
+        message_box("This PC runs its own Disnuts server, so invites are for your friends' PCs.")
+        return
+    try:
+        profile = decode(args.url or "")
+    except InviteError as e:
+        message_box(friendly(e))
+        return
+    old = load_saved_profile()
+    if old and old.get("wg", {}).get("private_key") != profile["wg"]["private_key"] and not _confirm_switch(profile):
+        return
+    save_profile(profile)
+    if os.name == "nt":
+        from .connect import connect
+        raise SystemExit(connect())
+
+
+def _confirm_switch(profile: dict) -> bool:
+    """A link must never quietly replace someone's Disnuts with another server: ask first."""
+    import ctypes
+    who = profile.get("from") or "someone"
+    text = (f"{who} invited you to their Disnuts.\n\nUse this invite instead of the Disnuts you have now? "
+            "Your current one will stop working on this PC.")
+    try:
+        return ctypes.windll.user32.MessageBoxW(None, text, "Disnuts", 0x4 | 0x20 | 0x100 | 0x10000) == 6  # YES
+    except Exception:
+        return False
 
 
 def cmd_connect(args):
@@ -675,6 +750,17 @@ def build_parser() -> argparse.ArgumentParser:
     wg_opts(s)
     s.set_defaults(func=cmd_remove_device)
 
+    s = sub.add_parser("add-slots", help="(host) register invite slots: members can then invite friends "
+                                         "without an admin prompt on this PC")
+    s.add_argument("count", type=int, nargs="?", default=5)
+    s.add_argument("--no-apply", action="store_true")
+    wg_opts(s)
+    s.set_defaults(func=cmd_add_slots)
+
+    s = sub.add_parser("slots", help="(host) how many invite slots are free / in use")
+    wg_opts(s)
+    s.set_defaults(func=cmd_slots)
+
     s = sub.add_parser("devices", help="(host) list private-network devices")
     wg_opts(s)
     s.set_defaults(func=cmd_devices)
@@ -695,6 +781,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--profile", help="profile .json (default: the one inside this exe)")
     s.add_argument("--no-browser", action="store_true")
     s.set_defaults(func=cmd_connect)
+
+    s = sub.add_parser("tunnel-service", help="(Windows service, installed by DisnutsSetup) connects without admin prompts")
+    s.set_defaults(func=cmd_tunnel_service)
+
+    s = sub.add_parser("open-link", help="open a disnuts:// or join link (the installer registers this)")
+    s.add_argument("url", nargs="?")
+    s.set_defaults(func=cmd_open_link)
 
     s = sub.add_parser("tunnel-up")
     s.add_argument("--parent", type=int, required=True)
@@ -727,19 +820,25 @@ def main(argv: list[str] | None = None):
     if not args.cmd:
         from .connect import load_profile
         if os.name == "nt" and load_profile():
-            # A friend's disnuts-NAME.exe, or a saved invite code: private network up, app window open.
+            # A friend's disnuts-NAME.exe, or a saved invite: private network up, app window open.
             from .connect import connect
+            from .firstrun import hide_console
+            hide_console()
             raise SystemExit(connect())
         if os.name == "nt" and needs_invite_code():
-            # The generic disnuts.exe, first start: ask for the invite code the host texted.
-            from .invitecode import first_run
+            # The generic disnuts.exe, first start: the invite from the clipboard (the join page
+            # copied it), else a small paste box. No console, no questions.
+            from . import firstrun
+            hidden = firstrun.hide_console()
             try:
-                ok = first_run(ask=_ask_raw)
+                ok = firstrun.run()
             except KeyboardInterrupt:
                 return
             if ok:
                 from .connect import connect
                 raise SystemExit(connect())
+            if hidden:
+                return
             try:
                 menu()
             except KeyboardInterrupt:

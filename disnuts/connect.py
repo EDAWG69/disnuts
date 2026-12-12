@@ -106,6 +106,8 @@ def app_url(profile: dict, helper: str | None = None) -> str:
         frag.append("k=" + login["token"])
     elif login.get("invite"):
         frag += ["i=" + login["invite"], "n=" + profile.get("name", "")]
+        if profile.get("from"):
+            frag.append("f=" + profile["from"])
     if helper:
         frag.append("lh=" + helper)
     return base + ("#" + "&".join(frag) if frag else "")
@@ -284,10 +286,11 @@ def status_path() -> Path:
     return local_dir() / "tunnel-status.json"
 
 
-def write_status(state: str, msg: str = ""):
+def write_status(state: str, msg: str = "", addr: str | None = None):
     p = status_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"state": state, "msg": msg, "pid": os.getpid(), "at": time.time()}), encoding="utf-8")
+    p.write_text(json.dumps({"state": state, "msg": msg, "addr": addr, "pid": os.getpid(), "at": time.time()}),
+                 encoding="utf-8")
 
 
 def read_status() -> dict:
@@ -298,23 +301,58 @@ def read_status() -> dict:
 
 
 # ---- elevated helper ---------------------------------------------------------------------------
+def _mtime(path: str | None):
+    try:
+        return os.stat(path).st_mtime_ns if path else None
+    except OSError:
+        return None
+
+
 def tunnel_up(parent_pid: int, profile_path: str | None = None, adapter: str = "Disnuts"):
-    """Runs as admin. Brings the adapter up, then holds it until the parent process exits."""
-    from .tunnel import Tunnel, wait_for_pid
+    """Runs as admin. Brings the adapter up, then holds it until the parent process exits.
+
+    If the profile file changes meanwhile (a first start swapping its one-time invite key for the
+    person's own key), the adapter is rebuilt with the new settings: no second admin prompt."""
+    from .tunnel import Tunnel, check_wg, wait_for_pid
     profile = load_profile(profile_path)
     if not profile:
         write_status("error", "No connection profile in this exe.")
         raise SystemExit(2)
+    try:
+        w = check_wg(profile.get("wg"))
+    except ValueError as e:
+        write_status("error", f"This profile can't be used ({e}).")
+        raise SystemExit(2)
     t = Tunnel(adapter)
     try:
-        t.up(profile["wg"])
+        t.up(w)
     except Exception as e:
         write_status("error", str(e))
         t.close()
         raise SystemExit(3)
-    write_status("up", adapter)
+    write_status("up", adapter, w["address"])
+    seen = _mtime(profile_path)
     try:
-        wait_for_pid(parent_pid)
+        while not wait_for_pid(parent_pid, 1.0):
+            now = _mtime(profile_path)
+            if now == seen:
+                continue
+            seen = now
+            try:
+                w2 = check_wg((load_profile(profile_path) or {}).get("wg"))
+            except (ValueError, OSError):
+                continue
+            if w2 == w:
+                continue
+            t.close()
+            try:
+                t.up(w2)
+                w = w2
+                write_status("up", adapter, w["address"])
+            except Exception as e:
+                write_status("error", str(e))
+                t.close()
+                raise SystemExit(3)
     finally:
         t.close()
         write_status("down")
@@ -322,62 +360,157 @@ def tunnel_up(parent_pid: int, profile_path: str | None = None, adapter: str = "
 
 # ---- the double-click --------------------------------------------------------------------------
 def say(msg: str):
-    print(msg, flush=True)
+    try:
+        print(msg, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def fail(msg: str) -> int:
+    """Tell the person something went wrong: a message box when the console is hidden."""
+    from .firstrun import console_hidden, message_box
+    say(msg)
+    if os.name == "nt" and console_hidden():
+        message_box(msg)
+    else:
+        _pause()
+    return 1
+
+
+# ---- claiming a one-time invite (see invites.py) ---------------------------------------------------
+class ClaimError(Exception):
+    def __init__(self, msg: str, final: bool):
+        super().__init__(msg)
+        self.final = final          # True: the invite is used up / expired / unknown, forget it
+
+
+def pinned_context(server_url: str, spki: str):
+    """HTTPS that trusts only the Disnuts server's own certificate authority, the one the invite pins."""
+    import ssl
+    import urllib.request
+    raw = ssl.create_default_context()
+    raw.check_hostname = False
+    raw.verify_mode = ssl.CERT_NONE                       # only to fetch the CA, which is checked next
+    with urllib.request.urlopen(server_url.rstrip("/") + "/ca.crt", context=raw, timeout=15) as r:
+        pem = r.read(64 * 1024)
+    if wgmod.spki_sha256_b64(pem) != spki:
+        raise ClaimError("Disnuts couldn't confirm it's talking to the right server. Ask for a new link.", False)
+    ctx = ssl.create_default_context(cadata=pem.decode("ascii"))
+    ctx.check_hostname = False                            # the chain must still lead to that exact CA
+    return ctx
+
+
+def claim_invite(profile: dict, post=None) -> dict:
+    """Swap a one-time invite for the person's own profile. Raises ClaimError."""
+    import urllib.error
+    import urllib.request
+    from .invitecode import validate
+    url = profile["server_url"].rstrip("/") + "/api/invite/claim"
+    body = json.dumps({"claim": profile["login"]["claim"]}).encode()
+    try:
+        if post:
+            status, data = post(url, body)
+        else:
+            ctx = pinned_context(profile["server_url"], profile["ca_spki"])
+            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(req, context=ctx, timeout=20) as r:
+                    status, data = r.status, r.read(256 * 1024)
+            except urllib.error.HTTPError as e:
+                status, data = e.code, e.read(64 * 1024)
+    except ClaimError:
+        raise
+    except (OSError, ValueError) as e:
+        raise ClaimError(f"Disnuts couldn't reach your friend's server ({e.__class__.__name__}). Try again in a minute.",
+                         False) from None
+    try:
+        j = json.loads(data)
+    except ValueError:
+        j = {}
+    if status != 200:
+        msg = j.get("error") if isinstance(j.get("error"), str) else "This invite doesn't work any more. Ask for a new link."
+        raise ClaimError(msg[:300], status in (403, 404, 410))
+    try:
+        new = validate(j["profile"])
+    except Exception:
+        raise ClaimError("The server sent something Disnuts didn't understand. Try again later.", False) from None
+    if profile.get("adapter"):
+        new["adapter"] = profile["adapter"]
+    return new
+
+
+def _start_tunnel(profile: dict, profile_path: str | None, wait_seconds: float):
+    """Bring the tunnel up: through the Disnuts service when it's installed (no prompt), else through
+    the admin helper (one UAC prompt). Returns (ok, how) where how is "service" or "helper"."""
+    from . import tunsvc
+    src = profile_source(profile_path)
+    if src and tunsvc.usable_for(src):
+        r = tunsvc.request("up")
+        if r.get("ok"):
+            return True, "service"
+        say("The Disnuts service couldn't connect (" + str(r.get("error", "")) + "); asking Windows instead.")
+    from .tunnel import run_elevated
+    st = status_path()
+    if st.exists():
+        st.unlink()
+    args = ["tunnel-up", "--parent", str(os.getpid()), "--adapter", profile.get("adapter", "Disnuts")]
+    if src:   # the admin helper may not see this user's folders the same way: give it the file
+        args += ["--profile", src]
+    say("Connecting... (click Yes on the Windows prompt)")
+    try:
+        run_elevated(args)
+    except PermissionError:
+        return False, "Disnuts needs that Windows permission once per start to connect. Open it again and click Yes."
+    return True, "helper"
+
+
+def _wait_up(url: str, how: str, wait_seconds: float, addr: str | None = None) -> str | None:
+    """None when the server answers through the tunnel, else a message for the person."""
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        if how == "helper":
+            s = read_status()
+            if s.get("state") == "error":
+                return "Disnuts couldn't connect: " + s.get("msg", "")
+            ready = s.get("state") == "up" and (addr is None or s.get("addr") == addr)
+        else:
+            ready = True
+        if ready and reachable(url, 1.0):
+            return None
+        time.sleep(0.5)
+    return "Your friend's Disnuts server isn't answering. Is their PC on? Try again in a minute."
 
 
 def connect(profile_path: str | None = None, no_browser: bool = False, wait_seconds: float = 90) -> int:
-    from .tunnel import run_elevated
     profile = load_profile(profile_path)
     if not profile:
         raise SystemExit("This copy of Disnuts has no connection profile yet. Start it with no arguments "
-                         "and paste the invite code the host sent you (or run `disnuts use-code`).")
+                         "and paste the invite link you were sent (or run `disnuts use-code`).")
     url = profile["server_url"]
     say(f"=== Disnuts: {profile.get('name', '')} ===")
-    helper = None
+    how = None
     if reachable(url):
-        say("Already connected to the Disnuts network.")
+        say("Already connected.")
     else:
-        say("Connecting to the Disnuts network... (click Yes on the Windows prompt)")
-        st = status_path()
-        if st.exists():
-            st.unlink()
-        args = ["tunnel-up", "--parent", str(os.getpid()), "--adapter", profile.get("adapter", "Disnuts")]
-        src = profile_source(profile_path)
-        if src:   # the admin helper may not see this user's folders the same way: give it the file
-            args += ["--profile", src]
-        try:
-            helper = run_elevated(args)
-        except PermissionError as e:
-            say(str(e) + " Disnuts needs it once per start to switch on its private network.")
-            _pause()
-            return 1
-        deadline = time.time() + wait_seconds
-        while time.time() < deadline:
-            s = read_status()
-            if s.get("state") == "error":
-                say("Couldn't start the private network: " + s.get("msg", ""))
-                _pause()
-                return 1
-            if s.get("state") == "up" and reachable(url, 1.0):
-                break
-            time.sleep(0.5)
-        else:
-            s = read_status()
-            say("The tunnel is " + ("up" if s.get("state") == "up" else "not up") +
-                ", but the Disnuts server isn't answering. Is the host's PC on? Try again in a minute.")
-            _pause()
-            return 1
+        ok, how = _start_tunnel(profile, profile_path, wait_seconds)
+        if not ok:
+            return fail(how)
+        problem = _wait_up(url, how, wait_seconds)
+        if problem:
+            return fail(problem)
         say("Connected.")
+    if (profile.get("login") or {}).get("claim"):
+        rc, profile = _claim_and_switch(profile, profile_path, how, wait_seconds)
+        if rc:
+            return rc
     if no_browser:
         say(app_url(profile).split("#")[0])
-        if helper:
+        if how:
             input("Press Enter to disconnect...")
         return 0
     browser = find_browser()
     if not browser:
-        say("Chrome or Edge is needed for the Disnuts window.")
-        _pause()
-        return 1
+        return fail("Disnuts needs Google Chrome or Microsoft Edge for its window.")
     pdir = local_dir() / "browser"
     pdir.mkdir(parents=True, exist_ok=True)
     say("Opening Disnuts. Close the Disnuts window to disconnect.")
@@ -390,8 +523,34 @@ def connect(profile_path: str | None = None, no_browser: bool = False, wait_seco
     finally:
         if helper:
             helper.close()
+        if how == "service":
+            from . import tunsvc
+            tunsvc.request("down")
     say("Disconnected.")
     return 0
+
+
+def _claim_and_switch(profile: dict, profile_path: str | None, how: str | None, wait_seconds: float):
+    """First start with a one-time invite: get this person's own key, save it, switch the tunnel to it."""
+    from .invitecode import save_profile, saved_profile_path
+    src = profile_source(profile_path)
+    target = Path(src) if src else saved_profile_path()
+    try:
+        new = claim_invite(profile)
+    except ClaimError as e:
+        if e.final and src and target.exists():
+            target.unlink()                      # used up: next start asks for a new link
+        return fail(str(e)), profile
+    save_profile(new, target)
+    if how == "service":
+        from . import tunsvc
+        r = tunsvc.request("up")                 # the service re-reads the saved profile
+        if not r.get("ok"):
+            return fail("Disnuts couldn't switch over: " + str(r.get("error", ""))), new
+    problem = _wait_up(new["server_url"], how or "service", wait_seconds, new["wg"]["address"] if how == "helper" else None)
+    if problem:
+        return fail(problem), new
+    return 0, new
 
 
 def _pause():

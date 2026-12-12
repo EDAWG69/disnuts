@@ -96,9 +96,11 @@ def set_cookie(request: web.Request, resp: web.StreamResponse, sid: str):
 
 
 def me_json(u) -> dict:
+    from .avatars import parse
     return {"id": u["id"], "name": u["name"], "is_admin": bool(u["is_admin"]),
             "needs_password": (not u["has_password"]) or bool(u["must_change"]),
-            "must_change": bool(u["must_change"]), "theme": u["theme"] or "hotlunch"}
+            "must_change": bool(u["must_change"]), "theme": u["theme"] or "hotlunch",
+            "avatar": parse(u["avatar"])}
 
 
 async def _json(request) -> dict:
@@ -128,9 +130,14 @@ async def signup(request):
     DB_KEY, _, _ = _keys()
     body = await _json(request)
     db, lim = request.app[DB_KEY], request.app[LIMITER_KEY]
+    from . import avatars, invites
     name, code, pw = str(body.get("name", "")).strip(), str(body.get("code", "")), body.get("password")
     if not isinstance(pw, str):
         return err("pick a password")
+    try:
+        avatar = avatars.clean(body.get("avatar"))
+    except ValueError as e:
+        return err(str(e))
     wait = lim.wait_seconds("*signup*")
     if wait:
         return err(f"too many tries: wait {wait // 60 + 1} min", 429)
@@ -144,6 +151,9 @@ async def signup(request):
         return err(str(e), 403 if isinstance(e, dbmod.InviteError) else 400)
     user = db.user_by_name(name)
     db.conn.execute("UPDATE users SET pw_hash=? WHERE id=?", (pw_hash, user["id"]))
+    if avatar:
+        db.set_avatar(user["id"], avatar)
+    await invites.on_signup(request.app, code, user["id"])
     return _logged_in(request, db.user(user["id"]))
 
 
@@ -292,7 +302,9 @@ async def set_theme(request):
 
 async def members(request):
     DB_KEY, _, _ = _keys()
-    return web.json_response({"members": [{"name": m["name"], "is_admin": bool(m["is_admin"])}
+    from .avatars import parse
+    return web.json_response({"members": [{"id": m["id"], "name": m["name"], "is_admin": bool(m["is_admin"]),
+                                           "avatar": parse(m["avatar"])}
                                           for m in request.app[DB_KEY].members()]})
 
 
@@ -340,6 +352,13 @@ async def admin_kick(request):
     name = str((await _json(request)).get("name", ""))
     if name.lower() == me_["name"].lower():
         return err("you can't kick yourself")
+    from .avatars import delete_photo
+    from .invites import cancel_open_invites, remove_user_slot
+    row = request.app[DB_KEY].user_by_name(name)
+    if row:
+        remove_user_slot(request.app, row)
+        cancel_open_invites(request.app, row["id"])
+        delete_photo(request.app, row["id"])
     if not request.app[DB_KEY].kick(name):
         return err("no user with that name", 404)
     return web.json_response({"ok": True})

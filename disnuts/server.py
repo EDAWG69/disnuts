@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from aiohttp import WSMsgType, web
 
-from . import __version__, auth, hangout, hostadmin, messages
+from . import __version__, auth, avatars, hangout, hostadmin, invites, messages
 from .config import ServerConfig
 from .db import DB, normalize_channel
 
@@ -26,7 +26,7 @@ SOCKETS_KEY = web.AppKey("sockets", set)
 SWEEP_KEY = web.AppKey("sweep_seconds", float)
 SWEEPER_KEY = web.AppKey("sweeper", asyncio.Task)
 USER_KEY = web.RequestKey("user", object)
-PUBLIC_PATHS = {"/api/health", "/api/join"} | auth.PUBLIC
+PUBLIC_PATHS = {"/api/health", "/api/join"} | auth.PUBLIC | invites.PUBLIC
 
 
 class Conn:
@@ -63,9 +63,19 @@ def bearer(request: web.Request) -> str | None:
     return None
 
 
+def peer_ip(request: web.Request) -> str:
+    ip = (request.remote or "").split("%")[0]
+    return ip[7:] if ip.startswith("::ffff:") else ip
+
+
 @web.middleware
 async def auth_middleware(request: web.Request, handler):
     path = request.path
+    # A retired invite slot or a removed person's network address: refused at once, before anything
+    # else, even though the tunnel only drops their peer at the host's next admin moment.
+    why = request.app[invites.POOL_KEY].retired_ips().get(peer_ip(request))
+    if why:
+        return err(why, 403)
     if (path.startswith("/api/") and path not in PUBLIC_PATHS) or path == "/ws":
         db = request.app[DB_KEY]
         token = bearer(request)
@@ -311,6 +321,10 @@ async def sweeper(app: web.Application):
             if v != last_web:
                 last_web = v
                 await broadcast_all(app, {"type": "version", "version": __version__, "web": v})
+            try:
+                await invites.sweep(app)
+            except Exception:
+                pass
             live = db.user_ids()
             await hangout.drop_kicked(app, live)
             for c in list(app[SOCKETS_KEY]):
@@ -362,6 +376,8 @@ def create_app(cfg: ServerConfig, sweep_seconds: float = 5) -> web.Application:
     hangout.setup(app)
     auth.setup(app, cfg.web_dir)
     hostadmin.setup(app)
+    invites.setup(app)
+    avatars.setup(app)
     messages.setup(app)
     app.on_startup.append(_start_bg)
     app.on_cleanup.append(_stop_bg)

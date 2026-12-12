@@ -94,27 +94,61 @@ def _call(fn, *a):
         raise HostError(str(e.code) if e.code not in (None, 0, 1) else "That didn't work.")
 
 
-def do_invite(name: str) -> dict:
-    from .cli import _apply_or_elevate, _friend_profile
-    from .invitecode import encode
+def apply_pending(pool, reg=None) -> bool:
+    """The host's "admin moment": drop retired slots' peers from the .conf, then apply the .conf to the
+    running tunnel (one UAC prompt unless already admin). Everything queued goes in one go."""
+    from .cli import _apply_or_elevate
+    reg = reg or _registry()
+    if pool is not None:
+        pool.drop_retired_from_conf(reg)
+    ok = bool(_call(_apply_or_elevate, reg))
+    if ok and pool is not None:
+        pool.mark_applied()
+    return ok
+
+
+def do_add_slots(pool, n: int) -> dict:
+    """Register n invite slots and apply (with any queued removals): one UAC prompt."""
+    from .slots import SlotError
+    reg = _registry()
+    try:
+        pool.add(reg, n)
+    except SlotError as e:
+        raise HostError(str(e))
+    applied = apply_pending(pool, reg)
+    return {"added": n, "applied": applied, "slots": pool.counts()}
+
+
+def do_cleanup(pool) -> dict:
+    return {"applied": apply_pending(pool), "slots": pool.counts()}
+
+
+def do_invite(name: str, pool=None) -> dict:
+    """Old-style named device (`disnuts invite NAME`): used for "New code" on people who have one."""
+    from .cli import _friend_profile
+    from .invitecode import encode, link_for
     reg = _registry()
     new = name.lower() not in reg.devices
     applied = True
     if new:
         _call(reg.add, name)
-        applied = _call(_apply_or_elevate, reg)
+        applied = apply_pending(pool, reg)
     dev, profile, _lines, expires = _call(_friend_profile, _ns(name))
+    code = encode(profile, expires)
     return {"name": dev["name"], "ip": dev["ip"], "new": new, "applied": bool(applied),
-            "code": encode(profile, expires), "expires_at": expires}
+            "code": code, "link": link_for(code), "expires_at": expires}
 
 
-def do_remove_device(name: str) -> dict:
-    from .cli import _apply_or_elevate
+def do_remove_device(name: str, pool=None) -> dict:
+    """Take an old-style device out of the .conf. No admin prompt: its address is refused by the server
+    at once and the tunnel itself drops the peer at the next admin moment (see apply_pending)."""
     reg = _registry()
     dev = _call(reg.remove, name)
     if not dev:
         return {"removed": False, "applied": True}
-    return {"removed": True, "applied": bool(_call(_apply_or_elevate, reg))}
+    if pool is not None:
+        pool.block_ip(dev["ip"], "You no longer have access to this Disnuts server.")
+    return {"removed": True, "applied": False, "queued": True}
 
 
 def list_devices() -> list[dict]:
@@ -144,14 +178,27 @@ async def people(request):
     """GET /api/host/people: accounts + network devices, merged by name (host only; read-only)."""
     from .server import DB_KEY
     _require_host(request, on_host_pc=False)
-    users = {u["name"].lower(): u for u in request.app[DB_KEY].list_users()}
+    from .invites import POOL_KEY
+    db, pool = request.app[DB_KEY], request.app[POOL_KEY]
+    rows = db.list_users()
+    by_id = {u["id"]: u["name"] for u in rows}
+    users = {u["name"].lower(): u for u in rows}
     devs = {d["name"].lower(): d for d in await _thread(list_devices)}
+    invited = {}
+    for u in rows:
+        if u["invited_by"]:
+            invited[u["invited_by"]] = invited.get(u["invited_by"], 0) + 1
     out = []
     for k in sorted(set(users) | set(devs)):
         u, d = users.get(k), devs.get(k)
+        slot = pool.get(u["slot"]) if u and u["slot"] else None
         out.append({"name": (u or d)["name"], "account": bool(u), "is_admin": bool(u and u["is_admin"]),
-                    "has_password": bool(u and u["has_password"]), "device": bool(d), "ip": d["ip"] if d else None})
-    return web.json_response({"people": out, "from_host_pc": from_host_pc(request.remote), "network": bool(devs)})
+                    "has_password": bool(u and u["has_password"]), "device": bool(d or slot),
+                    "ip": d["ip"] if d else (slot["ip"] if slot else None),
+                    "invited_by": by_id.get(u["invited_by"]) if u and u["invited_by"] else None,
+                    "invited": invited.get(u["id"], 0) if u else 0})
+    return web.json_response({"people": out, "from_host_pc": from_host_pc(request.remote), "network": bool(devs) or pool.available(),
+                              "slots": pool.counts() if pool.available() else None, "settings": db.server_settings()})
 
 
 async def invite(request):
@@ -163,16 +210,42 @@ async def invite(request):
         return web.json_response({"error": "names are 1-24 characters: letters, digits, _ . -"}, status=400)
     async with request.app[LOCK_KEY]:
         try:
-            res = await _thread(do_invite, name)
+            from .invites import POOL_KEY
+            res = await _thread(do_invite, name, request.app[POOL_KEY])
         except HostError as e:
             return web.json_response({"error": str(e)}, status=409)
     return web.json_response(res, headers={"Cache-Control": "no-store"})
 
 
-async def remove_person(request):
-    """POST /api/host/remove {name, account}: take them off the network; account=true (default) also
-    deletes the account at once, so their logins are refused immediately."""
+async def _remove_one(request, name: str, account: bool) -> dict:
+    from .invites import POOL_KEY, cancel_open_invites, remove_user_slot
     from .server import DB_KEY, close_user_sockets
+    db, pool = request.app[DB_KEY], request.app[POOL_KEY]
+    kicked = False
+    row = db.user_by_name(name)
+    if row:
+        remove_user_slot(request.app, row)              # their network key is refused from now on
+        cancel_open_invites(request.app, row["id"])     # links they handed out stop working
+        if account:
+            from .avatars import delete_photo
+            delete_photo(request.app, row["id"])
+            kicked = db.kick(name)
+            await close_user_sockets(request.app, row["id"], "you were removed from this server")
+    async with request.app[LOCK_KEY]:
+        try:
+            res = await _thread(do_remove_device, name, pool)
+        except HostError as e:
+            res = {"removed": False, "applied": True, "error": str(e)}
+    if row and row["slot"]:
+        res["removed"] = True
+    return {"name": name, "account_removed": kicked, **res}
+
+
+async def remove_person(request):
+    """POST /api/host/remove {name, account, also_invited}: refuse them at once (account deleted,
+    logins and network key refused); their network peer is dropped at the next admin moment.
+    also_invited=true removes the people they invited the same way."""
+    from .server import DB_KEY
     me = _require_host(request)
     body = await _body(request)
     name = str(body.get("name", "")).strip()
@@ -181,20 +254,43 @@ async def remove_person(request):
     if name.lower() == me["name"].lower():
         return web.json_response({"error": "you can't remove yourself"}, status=400)
     db = request.app[DB_KEY]
-    kicked = False
-    if body.get("account", True):
-        row = db.user_by_name(name)
-        if row:
-            kicked = db.kick(name)
-            await close_user_sockets(request.app, row["id"], "you were removed from this server")
+    row = db.user_by_name(name)
+    also = []
+    if row and body.get("also_invited"):
+        also = [r["name"] for r in db.conn.execute("SELECT name FROM users WHERE invited_by=? AND is_admin=0", (row["id"],))]
+    res = await _remove_one(request, name, bool(body.get("account", True)))
+    if not res["account_removed"] and not res.get("removed"):
+        return web.json_response({"error": res.get("error") or "nobody by that name"}, status=404)
+    res["also_removed"] = [(await _remove_one(request, n, True))["name"] for n in also]
+    return web.json_response(res)
+
+
+async def add_slots(request):
+    """POST /api/host/slots {count}: register invite slots (host account, on the host PC; one UAC prompt)."""
+    from .invites import POOL_KEY
+    _require_host(request)
+    try:
+        n = int((await _body(request)).get("count", 5))
+    except (TypeError, ValueError):
+        n = 0
     async with request.app[LOCK_KEY]:
         try:
-            res = await _thread(do_remove_device, name)
+            res = await _thread(do_add_slots, request.app[POOL_KEY], n)
         except HostError as e:
-            res = {"removed": False, "applied": True, "error": str(e)}
-    if not kicked and not res.get("removed"):
-        return web.json_response({"error": res.get("error") or "nobody by that name"}, status=404)
-    return web.json_response({"account_removed": kicked, **res})
+            return web.json_response({"error": str(e)}, status=409)
+    return web.json_response(res)
+
+
+async def cleanup(request):
+    """POST /api/host/cleanup: apply queued network removals now (one UAC prompt)."""
+    from .invites import POOL_KEY
+    _require_host(request)
+    async with request.app[LOCK_KEY]:
+        try:
+            res = await _thread(do_cleanup, request.app[POOL_KEY])
+        except HostError as e:
+            return web.json_response({"error": str(e)}, status=409)
+    return web.json_response(res)
 
 
 def setup(app: web.Application):
@@ -202,3 +298,5 @@ def setup(app: web.Application):
     app.router.add_get("/api/host/people", people)
     app.router.add_post("/api/host/invite", invite)
     app.router.add_post("/api/host/remove", remove_person)
+    app.router.add_post("/api/host/slots", add_slots)
+    app.router.add_post("/api/host/cleanup", cleanup)

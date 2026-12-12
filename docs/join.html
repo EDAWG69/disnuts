@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ksm2Uv9gywXizSaOEYrhELXy5KCctjq/TPdD1+7fZgc='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>You're invited to Disnuts</title>
+<!--
+  The invite rides in the #fragment, which browsers never send to any server. This page makes no
+  requests at all (the policy above forbids them): it reads the invite, wipes it from the address
+  bar, copies it to the clipboard for the Disnuts app to pick up, and offers the download.
+-->
+<style>
+html,body{margin:0;min-height:100%;background:#1b2430;color:#f3f0e7;font:17px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif}
+main{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;box-sizing:border-box}
+.logo{font:700 44px/1 Consolas,"Courier New",monospace;letter-spacing:3px;margin-bottom:28px}
+.logo b{color:#e8a33d}
+h1{font-size:26px;font-weight:600;margin:0 0 28px}
+.get{display:inline-block;background:#e8a33d;color:#1b2430;text-decoration:none;font-weight:700;font-size:22px;padding:18px 44px;border-radius:10px}
+.get:hover,.get:focus{background:#f4b955;outline:none}
+.then{margin:22px 0 6px}
+.note{color:#b9c0c9;font-size:14px;max-width:440px}
+</style>
+</head>
+<body>
+<main>
+  <div class="logo" aria-label="Disnuts">DIS<b>/</b>NUTS</div>
+  <h1 id="who">You're invited to Disnuts</h1>
+  <a class="get" id="get" href="https://github.com/EDAWG69/disnuts/releases/latest/download/DisnutsSetup.exe" rel="noreferrer">Get Disnuts</a>
+  <p class="then">Open it when it finishes downloading.</p>
+  <p class="note">Windows may warn you because it's new: click More info, then Run anyway.</p>
+</main>
+<script>
+(function () {
+  var m = /^#?(DN1-[A-Za-z0-9_-]{20,8000})$/.exec(location.hash || "");
+  var code = m ? m[1] : "";
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+  function copy() {
+    if (!code) return;
+    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).catch(function () {}); } catch (e) {}
+    try {
+      var t = document.createElement("textarea");
+      t.value = code; t.setAttribute("readonly", ""); t.style.position = "fixed"; t.style.opacity = "0";
+      document.body.appendChild(t); t.select(); document.execCommand("copy"); document.body.removeChild(t);
+      window.getSelection && window.getSelection().removeAllRanges();
+    } catch (e) {}
+  }
+  copy();
+  document.getElementById("get").addEventListener("click", copy);
+  // Who sent it: the name is inside the invite (compressed), decoded right here.
+  if (!code || typeof DecompressionStream === "undefined") return;
+  try {
+    var b = code.slice(4).replace(/-/g, "+").replace(/_/g, "/");
+    while (b.length % 4) b += "=";
+    var bin = atob(b), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+    new Response(s).text().then(function (txt) {
+      var f = JSON.parse(txt).f;
+      if (typeof f === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(f)) document.getElementById("who").textContent = f + " invited you to Disnuts";
+    }).catch(function () {});
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>

@@ -135,7 +135,7 @@ async def test_host_purge_channel_and_old(cli, cfg):
 async def test_placeholder_setting_host_only(cli):
     host = await make_user(cli, "host")
     bob = await make_user(cli, "bob")
-    assert (await (await cli.get("/api/server-settings", headers=bob)).json())["settings"] == {"deleted_placeholder": False}
+    assert (await (await cli.get("/api/server-settings", headers=bob)).json())["settings"]["deleted_placeholder"] is False
     assert (await cli.put("/api/server-settings", headers=bob, json={"deleted_placeholder": True})).status == 403
     assert (await cli.put("/api/server-settings", headers=host, json={"deleted_placeholder": "yes"})).status == 400
     assert (await cli.put("/api/server-settings", headers=host, json={"nope": True})).status == 400
@@ -161,5 +161,5 @@ def test_migration_adds_message_columns(tmp_path):
     db = DB(p)
     m = db.messages("general")[0]
     assert m["text"] == "old message" and m["edited_at"] is None and m["reply_to"] is None
-    assert db.server_settings() == {"deleted_placeholder": False}
+    assert db.server_settings()["deleted_placeholder"] is False and db.server_settings()["invite_hours"] == 48
     db.close()

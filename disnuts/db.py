@@ -66,6 +66,31 @@ CREATE TABLE IF NOT EXISTS server_settings (
     value TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_clip ON messages(clip_id);
+CREATE TABLE IF NOT EXISTS invite_links (
+    id INTEGER PRIMARY KEY,
+    inviter_id INTEGER NOT NULL,
+    inviter_name TEXT NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    claim_hash TEXT UNIQUE,
+    ticket_hash TEXT UNIQUE,
+    link_slot TEXT,
+    home_slot TEXT,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    claimed_at REAL,
+    used_at REAL,
+    used_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS invite_links_inviter ON invite_links(inviter_id);
+CREATE TABLE IF NOT EXISTS notices (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS notices_user ON notices(user_id, seen);
 CREATE TABLE IF NOT EXISTS clips (
     id TEXT PRIMARY KEY,
     filename TEXT NOT NULL,
@@ -93,6 +118,10 @@ USER_COLUMNS = {
     "must_change": "INTEGER NOT NULL DEFAULT 0",  # 1 after a host password reset
     "is_admin": "INTEGER NOT NULL DEFAULT 0",
     "theme": "TEXT",
+    # v0.6 (invite slots, avatars)
+    "invited_by": "INTEGER",        # user id of whoever invited them (NULL: the host, or before v0.6)
+    "slot": "TEXT",                 # their own invite slot (network key), see slots.py
+    "avatar": "TEXT",               # JSON {"kind": "initials"|"preset"|"photo", ...}
 }
 # columns added in v0.5 (old databases get them on open; old rows keep NULL)
 SESSION_COLUMNS = {
@@ -102,7 +131,14 @@ MESSAGE_COLUMNS = {
     "edited_at": "REAL",            # set when the author edits; no old versions are kept
     "reply_to": "INTEGER",          # id of the message this one answers (may be gone)
 }
-SERVER_SETTINGS = {"deleted_placeholder": False}   # host choices; stored in server_settings
+SERVER_SETTINGS = {                 # host choices; stored in server_settings
+    "deleted_placeholder": False,
+    "members_can_invite": True,     # members may invite friends themselves (using invite slots)
+    "invite_approval": False,       # ...but the host approves each one first
+    "max_invites": 3,               # per member: open + used invites (the host has no limit)
+    "invite_hours": 48,             # how long an invite link works
+}
+SETTING_RANGES = {"max_invites": (0, 100), "invite_hours": (1, 24 * 30)}
 MAX_SETTINGS_BYTES = 64 * 1024
 
 
@@ -205,9 +241,9 @@ class DB:
         self.conn.close()
 
     # ---- invites / auth -------------------------------------------------
-    def create_invite(self, minutes: float = 30) -> tuple[str, float]:
-        raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(12))
-        code = f"{raw[0:4]}-{raw[4:8]}-{raw[8:12]}"
+    def create_invite(self, minutes: float = 30, groups: int = 3) -> tuple[str, float]:
+        raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(4 * groups))
+        code = "-".join(raw[i:i + 4] for i in range(0, len(raw), 4))
         now = time.time()
         expires = now + minutes * 60
         self.conn.execute(
@@ -268,7 +304,8 @@ class DB:
 
     def list_users(self):
         return [dict(r) for r in self.conn.execute(
-            "SELECT id, name, created_at, last_seen, pw_hash IS NOT NULL AS has_password, is_admin FROM users ORDER BY id")]
+            "SELECT id, name, created_at, last_seen, pw_hash IS NOT NULL AS has_password, is_admin, invited_by, slot "
+            "FROM users ORDER BY id")]
 
     def kick(self, name: str) -> bool:
         row = self.user_by_name(name)
@@ -277,10 +314,12 @@ class DB:
         self.conn.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
         self.conn.execute("DELETE FROM hangout_codes WHERE user_id=?", (row["id"],))
         self.conn.execute("DELETE FROM user_settings WHERE user_id=?", (row["id"],))
+        self.conn.execute("DELETE FROM notices WHERE user_id=?", (row["id"],))
         return self.conn.execute("DELETE FROM users WHERE id=?", (row["id"],)).rowcount > 0
 
     # ---- accounts: passwords + browser sessions -----------------------------------
-    USER_COLS = "id, name, created_at, last_seen, pw_hash IS NOT NULL AS has_password, must_change, is_admin, theme"
+    USER_COLS = ("id, name, created_at, last_seen, pw_hash IS NOT NULL AS has_password, must_change, is_admin, theme, "
+                 "avatar, invited_by, slot")
 
     def user(self, user_id: int):
         return self.conn.execute(f"SELECT {self.USER_COLS} FROM users WHERE id=?", (user_id,)).fetchone()
@@ -382,7 +421,7 @@ class DB:
         self.conn.execute("UPDATE users SET theme=? WHERE id=?", (theme, user_id))
 
     def members(self) -> list[dict]:
-        return [dict(r) for r in self.conn.execute("SELECT id, name, is_admin FROM users ORDER BY id")]
+        return [dict(r) for r in self.conn.execute("SELECT id, name, is_admin, avatar FROM users ORDER BY id")]
 
     # ---- stall walls (Hot Lunch theme carvings, shared by everyone) --------------------
     def wall_marks(self) -> list[dict]:
@@ -424,7 +463,26 @@ class DB:
         return self.conn.execute("SELECT id, name FROM users WHERE id=?", (row[0],)).fetchone()
 
     def user_by_name(self, name: str):
-        return self.conn.execute("SELECT id, name FROM users WHERE name=?", (name,)).fetchone()
+        return self.conn.execute("SELECT id, name, slot, invited_by, is_admin FROM users WHERE name=?", (name,)).fetchone()
+
+    # ---- in-app notices (e.g. "your invite was used") -----------------------------------------
+    def add_notice(self, user_id: int, text: str) -> dict:
+        now = time.time()
+        cur = self.conn.execute("INSERT INTO notices(user_id, text, created_at) VALUES (?,?,?)", (user_id, text[:300], now))
+        self.conn.execute("DELETE FROM notices WHERE user_id=? AND id <= ?", (user_id, cur.lastrowid - 50))
+        return {"id": cur.lastrowid, "text": text[:300], "created_at": now}
+
+    def notices(self, user_id: int) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT id, text, created_at FROM notices WHERE user_id=? AND seen=0 ORDER BY id", (user_id,))]
+
+    def notices_seen(self, user_id: int, upto: int):
+        self.conn.execute("UPDATE notices SET seen=1 WHERE user_id=? AND id<=?", (user_id, upto))
+
+    # ---- avatars ---------------------------------------------------------------------------------
+    def set_avatar(self, user_id: int, avatar: dict | None):
+        self.conn.execute("UPDATE users SET avatar=? WHERE id=?",
+                          (json.dumps(avatar, separators=(",", ":")) if avatar else None, user_id))
 
     # ---- messages --------------------------------------------------------
     @staticmethod
@@ -494,6 +552,9 @@ class DB:
     def set_server_setting(self, key: str, value):
         if key not in SERVER_SETTINGS or type(value) is not type(SERVER_SETTINGS[key]):
             raise ValueError("unknown setting")
+        lo, hi = SETTING_RANGES.get(key, (None, None))
+        if lo is not None and not lo <= value <= hi:
+            raise ValueError(f"{key} must be {lo} to {hi}")
         self.conn.execute("INSERT INTO server_settings(key, value) VALUES (?,?) "
                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
 
