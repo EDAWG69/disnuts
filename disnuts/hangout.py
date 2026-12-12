@@ -45,11 +45,11 @@ class HangoutState:
 
 
 class Peer:
-    __slots__ = ("id", "ws", "user_id", "name", "mic", "sharing", "screen_stream")
+    __slots__ = ("id", "ws", "user_id", "name", "mic", "sharing", "screen_stream", "room")
 
-    def __init__(self, ws, user_id, name):
+    def __init__(self, ws, user_id, name, room="squad"):
         self.id = secrets.token_hex(6)
-        self.ws, self.user_id, self.name = ws, user_id, name
+        self.ws, self.user_id, self.name, self.room = ws, user_id, name, room
         self.mic, self.sharing, self.screen_stream = True, False, None
 
     def info(self):
@@ -102,9 +102,22 @@ async def make_session(request):
 
 
 def voice_msg(app) -> dict:
-    """Who is in the voice channel (for the web app's channel list): names and mic/share flags only."""
-    return {"type": "voice", "peers": [{"name": p.name, "mic": p.mic, "sharing": p.sharing}
+    """Who is in which voice channel (for the web app's channel list): names, room and mic/share flags only."""
+    return {"type": "voice", "peers": [{"name": p.name, "mic": p.mic, "sharing": p.sharing, "room": p.room}
                                        for p in app[HANGOUT_KEY].peers.values()]}
+
+
+def pick_room(db, wanted: str | None) -> str | None:
+    """The voice channel to join: the one asked for, else the default (squad), else the first one."""
+    from .db import DEFAULT_VOICE, normalize_channel
+    rooms = db.voice_channels()
+    if wanted:
+        try:
+            w = normalize_channel(wanted)
+        except ValueError:
+            return None
+        return w if w in rooms else None
+    return DEFAULT_VOICE if DEFAULT_VOICE in rooms else (rooms[0] if rooms else None)
 
 
 async def _voice_changed(app):
@@ -121,9 +134,9 @@ async def _send(peer: Peer, msg: dict):
         pass
 
 
-async def _broadcast(st: HangoutState, msg: dict, skip: str | None = None):
+async def _broadcast(st: HangoutState, msg: dict, skip: str | None = None, room: str | None = None):
     for p in list(st.peers.values()):
-        if p.id != skip:
+        if p.id != skip and (room is None or p.room == room):
             await _send(p, msg)
 
 
@@ -133,17 +146,22 @@ async def ws_handler(request):
     sess = st.session(request.query.get("s"))
     if not sess or sess[0] not in request.app[DB_KEY].user_ids():
         return web.json_response({"error": "not logged in: run `disnuts hangout` again, or ask the host for a new link"}, status=401)
+    room = pick_room(request.app[DB_KEY], request.query.get("room"))
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=256 * 1024)
     await ws.prepare(request)
-    if len(st.peers) >= MAX_PEERS:
-        await ws.send_json({"type": "error", "error": f"the hangout is full ({MAX_PEERS} people max)"})
+    if room is None:
+        await ws.send_json({"type": "error", "error": "that voice channel is gone"})
         await ws.close()
         return ws
-    peer = Peer(ws, sess[0], sess[1])
-    others = [p.info() for p in st.peers.values()]
+    if sum(1 for p in st.peers.values() if p.room == room) >= MAX_PEERS:
+        await ws.send_json({"type": "error", "error": f"{room} is full ({MAX_PEERS} people max)"})
+        await ws.close()
+        return ws
+    peer = Peer(ws, sess[0], sess[1], room)
+    others = [p.info() for p in st.peers.values() if p.room == room]
     st.peers[peer.id] = peer
-    await _send(peer, {"type": "welcome", "id": peer.id, "name": peer.name, "peers": others})
-    await _broadcast(st, {"type": "peer-joined", "peer": peer.info()}, skip=peer.id)
+    await _send(peer, {"type": "welcome", "id": peer.id, "name": peer.name, "peers": others, "room": room})
+    await _broadcast(st, {"type": "peer-joined", "peer": peer.info()}, skip=peer.id, room=room)
     await _voice_changed(request.app)
     try:
         async for m in ws:
@@ -156,20 +174,20 @@ async def ws_handler(request):
                 continue
             if kind == "signal":
                 target = st.peers.get(str(data.get("to", "")))
-                if target and isinstance(data.get("data"), dict):
+                if target and target.room == peer.room and isinstance(data.get("data"), dict):
                     await _send(target, {"type": "signal", "from": peer.id, "data": data["data"]})
             elif kind == "state":
                 peer.mic = bool(data.get("mic", peer.mic))
                 peer.sharing = bool(data.get("sharing", peer.sharing))
                 ss = data.get("screen_stream")
                 peer.screen_stream = str(ss)[:100] if ss and peer.sharing else None
-                await _broadcast(st, {"type": "state", "peer": peer.info()}, skip=peer.id)
+                await _broadcast(st, {"type": "state", "peer": peer.info()}, skip=peer.id, room=peer.room)
                 await _voice_changed(request.app)
             elif kind == "ping":
                 await _send(peer, {"type": "pong"})
     finally:
         st.peers.pop(peer.id, None)
-        await _broadcast(st, {"type": "peer-left", "id": peer.id})
+        await _broadcast(st, {"type": "peer-left", "id": peer.id}, room=peer.room)
         await _voice_changed(request.app)
     return ws
 
@@ -195,6 +213,24 @@ async def drop_user(app, user_id: int):
         st.sessions.pop(k, None)
     for p in list(st.peers.values()):
         if p.user_id == user_id:
+            try:
+                await p.ws.close()
+            except Exception:
+                pass
+
+
+async def rename_room(app, old: str, new: str):
+    for p in app[HANGOUT_KEY].peers.values():
+        if p.room == old:
+            p.room = new
+    await _voice_changed(app)
+
+
+async def close_room(app, room: str):
+    """A voice channel was deleted: everyone in it is hung up."""
+    for p in list(app[HANGOUT_KEY].peers.values()):
+        if p.room == room:
+            await _send(p, {"type": "error", "error": "this voice channel was deleted"})
             try:
                 await p.ws.close()
             except Exception:

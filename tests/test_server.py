@@ -126,7 +126,7 @@ async def test_messages_and_channels(cli):
     msgs = (await (await cli.get("/api/messages?channel=general", headers=h)).json())["messages"]
     assert [m["text"] for m in msgs] == ["hi"]
     chans = [c["channel"] for c in (await (await cli.get("/api/channels", headers=h)).json())["channels"]]
-    assert chans == ["general", "pubg"]
+    assert chans == ["general", "clips", "plans", "pubg", "squad"]   # seeded ones, then the new one; voice last
     after = (await (await cli.get(f"/api/messages?channel=general&after={msgs[0]['id']}", headers=h)).json())
     assert after["messages"] == []
     assert (await cli.post("/api/messages", headers=h, json={"channel": "bad name!", "text": "x"})).status == 400

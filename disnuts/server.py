@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from aiohttp import WSMsgType, web
 
-from . import __version__, auth, avatars, hangout, hostadmin, invites, messages
+from . import __version__, auth, avatars, channels, hangout, hostadmin, invites, messages
 from .config import ServerConfig
 from .db import DB, normalize_channel
 
@@ -150,10 +150,6 @@ async def online(request):
     return web.json_response({"online": names})
 
 
-async def channels(request):
-    return web.json_response({"channels": request.app[DB_KEY].channels()})
-
-
 async def get_messages(request):
     try:
         ch = normalize_channel(request.query.get("channel"))
@@ -168,7 +164,7 @@ async def get_messages(request):
 async def post_message(request):
     try:
         body = await request.json()
-        ch = normalize_channel(body.get("channel"))
+        ch = await channels.ensure_text(request.app, request[USER_KEY], body.get("channel"))
         msg = request.app[DB_KEY].add_message(ch, request[USER_KEY]["name"], str(body.get("text", "")),
                                               reply_to=body.get("reply_to"))
     except ValueError as e:
@@ -181,7 +177,7 @@ async def upload_clip(request):
     app = request.app
     db, cfg = app[DB_KEY], app[CFG_KEY]
     try:
-        ch = normalize_channel(request.query.get("channel"))
+        ch = await channels.ensure_text(app, request[USER_KEY], request.query.get("channel"))
     except ValueError as e:
         return err(str(e))
     name = safe_filename(request.query.get("name") or "clip")
@@ -281,7 +277,7 @@ async def ws_handler(request):
                 elif kind == "ping":
                     await ws.send_json({"type": "pong", "t": data.get("t")})
                 elif kind == "say":
-                    ch = normalize_channel(data.get("channel") or conn.channel)
+                    ch = await channels.ensure_text(app, user, data.get("channel") or conn.channel)
                     msg = db.add_message(ch, conn.name, str(data.get("text", "")), reply_to=data.get("reply_to"))
                     await broadcast(app, msg)
                 else:
@@ -366,7 +362,6 @@ def create_app(cfg: ServerConfig, sweep_seconds: float = 5) -> web.Application:
     app.router.add_post("/api/join", join)
     app.router.add_get("/api/me", auth.me)
     app.router.add_get("/api/online", online)
-    app.router.add_get("/api/channels", channels)
     app.router.add_get("/api/messages", get_messages)
     app.router.add_post("/api/messages", post_message)
     app.router.add_post("/api/clips", upload_clip)
@@ -379,6 +374,7 @@ def create_app(cfg: ServerConfig, sweep_seconds: float = 5) -> web.Application:
     invites.setup(app)
     avatars.setup(app)
     messages.setup(app)
+    channels.setup(app)
     app.on_startup.append(_start_bg)
     app.on_cleanup.append(_stop_bg)
     return app

@@ -91,6 +91,23 @@ CREATE TABLE IF NOT EXISTS notices (
     seen INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS notices_user ON notices(user_id, seen);
+CREATE TABLE IF NOT EXISTS categories (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS channels (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL DEFAULT 'text',
+    category_id INTEGER,
+    topic TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER,
+    created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS clips (
     id TEXT PRIMARY KEY,
     filename TEXT NOT NULL,
@@ -137,8 +154,23 @@ SERVER_SETTINGS = {                 # host choices; stored in server_settings
     "invite_approval": False,       # ...but the host approves each one first
     "max_invites": 3,               # per member: open + used invites (the host has no limit)
     "invite_hours": 48,             # how long an invite link works
+    "members_can_create_channels": True,   # a friends server: anyone may add channels/categories
+    "server_name": "Disnuts",       # shown at the top of the channel list and in the server list
+    "server_icon": 0,               # version of data/server-icon.* (0 = none)
 }
-SETTING_RANGES = {"max_invites": (0, 100), "invite_hours": (1, 24 * 30)}
+SETTING_RANGES = {"max_invites": (0, 100), "invite_hours": (1, 24 * 30), "server_icon": (0, 2 ** 31)}
+SERVER_NAME_MAX = 40
+CHANNEL_KINDS = ("text", "voice")
+DEFAULT_VOICE = "squad"
+TOPIC_MAX = 200
+CATEGORY_MAX = 32
+MAX_CHANNELS = 200
+MAX_CATEGORIES = 50
+# what a brand-new (or pre-channels) server starts with
+SEED_CHANNELS = [("general", "text", "Hang out. Drop a clip anywhere to share it."),
+                 ("clips", "text", "Uploads stay on the Disnuts server. Full quality, no compression."),
+                 ("plans", "text", "Schedule + loadouts"),
+                 (DEFAULT_VOICE, "voice", "")]
 MAX_SETTINGS_BYTES = 64 * 1024
 
 
@@ -147,6 +179,10 @@ class InviteError(ValueError):
 
 
 class AuthError(ValueError):
+    pass
+
+
+class NotFound(LookupError):
     pass
 
 
@@ -233,9 +269,34 @@ class DB:
         for col, decl in SESSION_COLUMNS.items():
             if col not in have:
                 self.conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} {decl}")
+        self._seed_channels()
         # The first user (the host who made the server) is the admin unless someone already is.
         if not self.conn.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone():
             self.conn.execute("UPDATE users SET is_admin=1 WHERE id=(SELECT MIN(id) FROM users)")
+
+    def _seed_channels(self):
+        """Channels used to be implicit (any name with messages). Make them rows, once."""
+        c = self.conn
+        if c.execute("SELECT 1 FROM server_settings WHERE key='_channels_v1'").fetchone():
+            return
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            now, pos = time.time(), {k: 0 for k in CHANNEL_KINDS}
+            have = {r[0] for r in c.execute("SELECT name FROM channels")}
+            seed = [(n, k, t) for n, k, t in SEED_CHANNELS]
+            for (ch,) in c.execute("SELECT DISTINCT channel FROM messages ORDER BY channel").fetchall():
+                if CHANNEL_RE.match(ch or "") and ch not in [x[0] for x in seed]:
+                    seed.append((ch, "text", ""))
+            for name, kind, topic in seed:
+                if name not in have:
+                    c.execute("INSERT INTO channels(name, kind, topic, position, created_at) VALUES (?,?,?,?,?)",
+                              (name, kind, topic, pos[kind], now))
+                    pos[kind] += 1
+            c.execute("INSERT INTO server_settings(key, value) VALUES ('_channels_v1', '1')")
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
 
     def close(self):
         self.conn.close()
@@ -552,6 +613,10 @@ class DB:
     def set_server_setting(self, key: str, value):
         if key not in SERVER_SETTINGS or type(value) is not type(SERVER_SETTINGS[key]):
             raise ValueError("unknown setting")
+        if key == "server_name":
+            value = " ".join(value.split())
+            if not 1 <= len(value) <= SERVER_NAME_MAX:
+                raise ValueError(f"server names are 1-{SERVER_NAME_MAX} characters")
         lo, hi = SETTING_RANGES.get(key, (None, None))
         if lo is not None and not lo <= value <= hi:
             raise ValueError(f"{key} must be {lo} to {hi}")
@@ -570,12 +635,197 @@ class DB:
         ).fetchall()
         return [dict(r) for r in reversed(rows)]
 
+    # ---- channels + categories ----------------------------------------------------
     def channels(self) -> list[dict]:
-        rows = {r["channel"]: dict(r) for r in self.conn.execute(
-            "SELECT channel, COUNT(*) AS messages, MAX(created_at) AS last_at FROM messages GROUP BY channel"
-        )}
-        rows.setdefault(DEFAULT_CHANNEL, {"channel": DEFAULT_CHANNEL, "messages": 0, "last_at": None})
-        return sorted(rows.values(), key=lambda r: r["channel"])
+        """Every channel as a row, in display order. 'channel' repeats the name (older clients)."""
+        counts = {r["channel"]: (r["n"], r["last_at"]) for r in self.conn.execute(
+            "SELECT channel, COUNT(*) AS n, MAX(created_at) AS last_at FROM messages GROUP BY channel")}
+        out = []
+        for r in self.conn.execute(
+                "SELECT ch.* FROM channels ch LEFT JOIN categories cat ON cat.id = ch.category_id "
+                "ORDER BY ch.category_id IS NOT NULL, cat.position, cat.id, ch.kind = 'voice', ch.position, ch.id"):
+            d = dict(r)
+            n, last = counts.get(d["name"], (0, None))
+            d.update(channel=d["name"], messages=n, last_at=last)
+            out.append(d)
+        return out
+
+    def channel(self, ref) -> dict | None:
+        """By id (int) or name."""
+        if isinstance(ref, int):
+            r = self.conn.execute("SELECT * FROM channels WHERE id=?", (int(ref),)).fetchone()
+        else:
+            try:
+                r = self.conn.execute("SELECT * FROM channels WHERE name=?", (normalize_channel(ref),)).fetchone()
+            except ValueError:
+                r = None
+        return dict(r) if r else None
+
+    def text_channel(self, name: str) -> dict | None:
+        ch = self.channel(name)
+        return ch if ch and ch["kind"] == "text" else None
+
+    def categories(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM categories ORDER BY position, id")]
+
+    def category(self, cat_id) -> dict | None:
+        try:
+            r = self.conn.execute("SELECT * FROM categories WHERE id=?", (int(cat_id),)).fetchone()
+        except (TypeError, ValueError):
+            return None
+        return dict(r) if r else None
+
+    def _check_category(self, cat_id):
+        if cat_id in (None, "", 0):
+            return None
+        cat = self.category(cat_id)
+        if not cat:
+            raise NotFound("that category is gone")
+        return cat["id"]
+
+    @staticmethod
+    def _clean_topic(topic) -> str:
+        topic = " ".join(str(topic or "").split())
+        if len(topic) > TOPIC_MAX:
+            raise ValueError(f"topics can be at most {TOPIC_MAX} characters")
+        return topic
+
+    def _siblings(self, category_id, kind, skip=None) -> list[int]:
+        return [r[0] for r in self.conn.execute(
+            "SELECT id FROM channels WHERE category_id IS ? AND kind=? AND id IS NOT ? ORDER BY position, id",
+            (category_id, kind, skip))]
+
+    def _renumber(self, ids: list[int]):
+        for i, cid in enumerate(ids):
+            self.conn.execute("UPDATE channels SET position=? WHERE id=?", (i, cid))
+
+    def create_channel(self, name: str, kind: str = "text", category_id=None, topic: str = "",
+                       created_by: int | None = None) -> dict:
+        name = normalize_channel(name)
+        if kind not in CHANNEL_KINDS:
+            raise ValueError("a channel is text or voice")
+        topic = self._clean_topic(topic)
+        cat = self._check_category(category_id)
+        if self.conn.execute("SELECT COUNT(*) FROM channels").fetchone()[0] >= MAX_CHANNELS:
+            raise ValueError(f"this server has the most channels it can ({MAX_CHANNELS})")
+        if self.channel(name):
+            raise ValueError(f"there's already a channel called {name}")
+        pos = len(self._siblings(cat, kind))
+        cur = self.conn.execute(
+            "INSERT INTO channels(name, kind, category_id, topic, position, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
+            (name, kind, cat, topic, pos, created_by, time.time()))
+        return self.channel(cur.lastrowid)
+
+    def update_channel(self, chan_id: int, name=None, topic=None, category_id=..., position=None) -> tuple[dict, str | None]:
+        """Rename / new topic / move to a category / reorder. Returns (channel, old name if renamed)."""
+        ch = self.channel(int(chan_id))
+        if not ch:
+            raise NotFound("that channel is gone")
+        old = None
+        c = self.conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            if name is not None:
+                new = normalize_channel(name)
+                if new != ch["name"]:
+                    if self.channel(new):
+                        raise ValueError(f"there's already a channel called {new}")
+                    c.execute("UPDATE channels SET name=? WHERE id=?", (new, ch["id"]))
+                    c.execute("UPDATE messages SET channel=? WHERE channel=?", (new, ch["name"]))
+                    c.execute("UPDATE clips SET channel=? WHERE channel=?", (new, ch["name"]))
+                    old = ch["name"]
+            if topic is not None:
+                c.execute("UPDATE channels SET topic=? WHERE id=?", (self._clean_topic(topic), ch["id"]))
+            cat = ch["category_id"]
+            if category_id is not ...:
+                cat = self._check_category(category_id)
+            if cat != ch["category_id"] or position is not None:
+                sib = self._siblings(cat, ch["kind"], skip=ch["id"])
+                if position is None:
+                    position = len(sib)
+                try:
+                    position = max(0, min(int(position), len(sib)))
+                except (TypeError, ValueError):
+                    raise ValueError("bad position")
+                sib.insert(position, ch["id"])
+                c.execute("UPDATE channels SET category_id=? WHERE id=?", (cat, ch["id"]))
+                self._renumber(sib)
+                if cat != ch["category_id"]:
+                    self._renumber(self._siblings(ch["category_id"], ch["kind"]))
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+        return self.channel(ch["id"]), old
+
+    def delete_channel(self, chan_id: int) -> tuple[dict, list[dict]]:
+        """Delete a channel and every message (and clip) in it. Returns (channel, deleted message rows)."""
+        ch = self.channel(int(chan_id))
+        if not ch:
+            raise NotFound("that channel is gone")
+        if ch["name"] == DEFAULT_CHANNEL:
+            raise ValueError(f"#{DEFAULT_CHANNEL} can't be deleted (it's where everyone lands)")
+        rows = self.delete_messages("channel=?", (ch["name"],))
+        for (cid,) in self.conn.execute("SELECT id FROM clips WHERE channel=?", (ch["name"],)).fetchall():
+            rows.append({"id": None, "channel": ch["name"], "clip_id": cid})
+        self.conn.execute("DELETE FROM clips WHERE channel=?", (ch["name"],))
+        self.conn.execute("DELETE FROM channels WHERE id=?", (ch["id"],))
+        self._renumber(self._siblings(ch["category_id"], ch["kind"]))
+        return ch, rows
+
+    @staticmethod
+    def _clean_category(name) -> str:
+        name = " ".join(str(name or "").split())
+        if not name:
+            raise ValueError("give the category a name")
+        if len(name) > CATEGORY_MAX:
+            raise ValueError(f"category names can be at most {CATEGORY_MAX} characters")
+        return name
+
+    def create_category(self, name: str, created_by: int | None = None) -> dict:
+        name = self._clean_category(name)
+        n = self.conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0]
+        if n >= MAX_CATEGORIES:
+            raise ValueError(f"this server has the most categories it can ({MAX_CATEGORIES})")
+        cur = self.conn.execute("INSERT INTO categories(name, position, created_by, created_at) VALUES (?,?,?,?)",
+                                (name, n, created_by, time.time()))
+        return self.category(cur.lastrowid)
+
+    def update_category(self, cat_id, name=None, position=None) -> dict:
+        cat = self.category(cat_id)
+        if not cat:
+            raise NotFound("that category is gone")
+        if name is not None:
+            self.conn.execute("UPDATE categories SET name=? WHERE id=?", (self._clean_category(name), cat["id"]))
+        if position is not None:
+            ids = [c["id"] for c in self.categories() if c["id"] != cat["id"]]
+            try:
+                ids.insert(max(0, min(int(position), len(ids))), cat["id"])
+            except (TypeError, ValueError):
+                raise ValueError("bad position")
+            for i, cid in enumerate(ids):
+                self.conn.execute("UPDATE categories SET position=? WHERE id=?", (i, cid))
+        return self.category(cat["id"])
+
+    def delete_category(self, cat_id) -> dict:
+        """The category goes; its channels stay, uncategorised (after the ones already there)."""
+        cat = self.category(cat_id)
+        if not cat:
+            raise NotFound("that category is gone")
+        for kind in CHANNEL_KINDS:
+            moved = self._siblings(cat["id"], kind)
+            self.conn.execute("UPDATE channels SET category_id=NULL WHERE category_id=? AND kind=?", (cat["id"], kind))
+            self._renumber([i for i in self._siblings(None, kind) if i not in moved] + moved)
+        self.conn.execute("DELETE FROM categories WHERE id=?", (cat["id"],))
+        self.update_category_positions()
+        return cat
+
+    def update_category_positions(self):
+        for i, c in enumerate(self.categories()):
+            self.conn.execute("UPDATE categories SET position=? WHERE id=?", (i, c["id"]))
+
+    def voice_channels(self) -> list[str]:
+        return [c["name"] for c in self.channels() if c["kind"] == "voice"]
 
     # ---- clips -----------------------------------------------------------
     def add_clip(self, clip_id, filename, size, sha256, uploader, channel) -> dict:

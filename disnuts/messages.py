@@ -165,6 +165,8 @@ async def host_settings_put(request):
         return err("host only", 403)
     try:
         for k, v in (await _body(request)).items():
+            if k == "server_icon":
+                raise ValueError("change the icon with PUT /api/server/icon")
             request.app[DB_KEY].set_server_setting(k, v)
     except ValueError as e:
         return err(str(e))
