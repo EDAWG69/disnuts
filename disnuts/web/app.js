@@ -67,6 +67,22 @@ function avClass(name) {
   return (i < 0 ? name.length : i) % 2 ? "c" : "e";
 }
 function initial(name) { return esc(String(name || "?").charAt(0).toUpperCase()); }
+var AV_COLORS = ["#b3362b", "#2a5fa8", "#3c8a4f", "#b98a2e", "#7a4fa0", "#2a8a8a", "#a85a2a", "#55606a"];
+function memberBy(name) { var k = String(name || "").toLowerCase(); for (var i = 0; i < members.length; i++) if (members[i].name.toLowerCase() === k) return members[i]; return null; }
+function avStyle(a, id) {   // inline style for an avatar spec (photo / portrait / colored initials); "" = the default tile
+  if (!a) return "";
+  if (a.kind === "photo" && a.url) return "background-image:url('" + a.url + "')";
+  if (a.kind === "photo" && id) return "background-image:url('/api/avatars/" + (+id) + "?v=" + (+a.v || 0) + "')";
+  if (a.kind === "preset" && /^[a-z0-9-]+$/.test(a.id || "")) return "background-image:url('/avatars/preset/" + a.id + "')";
+  if (a.kind === "initials" && AV_COLORS[a.c]) return "background:" + AV_COLORS[a.c] + ";color:#fff";
+  return "";
+}
+function avHTML(name, cls, attrs, spec) {   // spec: show this avatar instead of the member's own (previews, me)
+  var m = memberBy(name), a = spec !== undefined ? spec : m && m.avatar;
+  var id = (m && m.id) || (ME && ME.name === name ? ME.id : null);
+  var st = avStyle(a, id), pic = !!(a && (a.kind === "photo" || a.kind === "preset") && st);
+  return '<div class="av ' + (cls || "") + " " + avClass(name) + (pic ? " pic" : "") + '"' + (attrs || "") + (st ? ' style="' + st + '"' : "") + ">" + (pic ? "" : initial(name)) + "</div>";
+}
 
 /* ================================================================ LOGIN */
 function showGate(mode, note) {
@@ -74,6 +90,7 @@ function showGate(mode, note) {
   $("gateTabs").hidden = mode === "password";
   $("loginForm").hidden = mode !== "login";
   $("signupForm").hidden = mode !== "signup";
+  if (mode === "signup" && !suPick) suPick = avPicker($("suAv"), function () { return $("signupForm").elements.name.value.trim(); });
   $("pwForm").hidden = mode !== "password";
   document.querySelectorAll("#gateTabs button").forEach(function (b) { b.classList.toggle("on", b.dataset.tab === mode); });
   if (mode === "password") {
@@ -83,6 +100,7 @@ function showGate(mode, note) {
   var f = mode === "login" ? $("loginForm") : mode === "signup" ? $("signupForm") : $("pwForm");
   var first = f.querySelector("input:not([hidden])"); if (first) setTimeout(function () { first.focus(); }, 0);
 }
+$("signupForm").elements.name.addEventListener("input", function () { if (suPick) suPick.redraw(); });
 $("gateTabs").addEventListener("click", function (e) { var b = e.target.closest("button"); if (b) showGate(b.dataset.tab); });
 
 function busy(form, on) { form.querySelector(".go").disabled = on; }
@@ -95,16 +113,103 @@ $("loginForm").addEventListener("submit", function (e) {
     .catch(function (err) { $("loginErr").textContent = err.message; })
     .then(function () { busy(f, false); });
 });
+var suPick = null;
 $("signupForm").addEventListener("submit", function (e) {
   e.preventDefault();
   var f = this; $("signupErr").textContent = "";
-  if (f.elements.password.value !== f.elements.password2.value) { $("signupErr").textContent = "the two passwords don't match"; return; }
+  if (f.elements.password.value !== f.elements.password2.value) { $("signupErr").textContent = "The two passwords don't match."; return; }
   busy(f, true);
-  api("POST", "/api/signup", { code: f.elements.code.value.trim(), name: f.elements.name.value.trim(), password: f.elements.password.value })
-    .then(function (j) { f.reset(); afterLogin(j.me); })
+  var av = suPick ? suPick.value() : null;
+  api("POST", "/api/signup", { code: f.elements.code.value.trim(), name: f.elements.name.value.trim(), password: f.elements.password.value,
+    avatar: av && av.kind !== "photo" ? av : null })
+    .then(function (j) {
+      f.reset();
+      if (!(av && av.kind === "photo" && av.blob)) return j.me;
+      return uploadPhoto(av.blob).then(function (r) { j.me.avatar = r.avatar; return j.me; }, function () { return j.me; });
+    })
+    .then(function (me) { if (me) afterLogin(me); })
     .catch(function (err) { $("signupErr").textContent = err.message; })
     .then(function () { busy(f, false); });
 });
+function inviteSignup(code, name, from) {   // the Disnuts app's first start: straight to a friendly sign-up page
+  showGate("signup");
+  var f = $("signupForm");
+  $("gateTabs").hidden = true; $("suCode").hidden = true;
+  $("suWelcome").hidden = false;
+  $("suWelcome").textContent = (from ? from + " invited you to Disnuts." : "Welcome to Disnuts!") + " Pick a password and a picture.";
+  $("suNote").textContent = "Names: letters, digits, _ . -";
+  f.elements.code.value = code;
+  if (name) f.elements.name.value = name;
+  if (suPick) suPick.redraw();
+  setTimeout(function () { (name ? f.elements.password : f.elements.name).focus(); }, 0);
+}
+
+/* ---- avatar picker (sign-up, Settings > Account) ---- */
+var PRESETS = null;
+function loadPresets() {
+  if (PRESETS) return Promise.resolve(PRESETS);
+  return fetch("/avatars/presets.json", { credentials: "same-origin" }).then(function (r) { return r.json(); })
+    .then(function (j) { PRESETS = j.presets || []; return PRESETS; }).catch(function () { PRESETS = []; return PRESETS; });
+}
+function resizePhoto(file) {   // 128x128 center crop as JPEG, well under the server's size cap
+  return new Promise(function (ok, bad) {
+    var url = URL.createObjectURL(file), img = new Image();
+    img.onload = function () {
+      var c = document.createElement("canvas"); c.width = c.height = 128;
+      var sz = Math.min(img.naturalWidth, img.naturalHeight), x = (img.naturalWidth - sz) / 2, y = (img.naturalHeight - sz) / 2;
+      c.getContext("2d").drawImage(img, x, y, sz, sz, 0, 0, 128, 128);
+      URL.revokeObjectURL(url);
+      (function tryQ(q) {
+        c.toBlob(function (b) {
+          if (!b) return bad(new Error("Disnuts couldn't read that picture."));
+          if (b.size > 60000 && q > 0.4) return tryQ(q - 0.2);
+          ok(b);
+        }, "image/jpeg", q);
+      })(0.85);
+    };
+    img.onerror = function () { URL.revokeObjectURL(url); bad(new Error("That isn't a picture Disnuts can use.")); };
+    img.src = url;
+  });
+}
+function uploadPhoto(blob) {
+  return fetch("/api/me/avatar/photo", { method: "PUT", body: blob, credentials: "same-origin", headers: { "Content-Type": "image/jpeg" } })
+    .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || "upload failed"); return j; }); });
+}
+function avPicker(el, nameOf, start) {
+  var cur = start || { kind: "initials", c: Math.floor(Math.random() * AV_COLORS.length) };
+  function draw() {
+    var nm = nameOf() || "?";
+    var h = '<div class="avp-prev">' + avHTML(nm, "xl", "", cur) + '</div><div class="avp-opts">';
+    (PRESETS || []).forEach(function (p) {
+      h += '<button type="button" class="avp-o pic' + (cur.kind === "preset" && cur.id === p ? " on" : "") + '" data-preset="' + esc(p) + '" title="' + esc(p.replace(/-/g, " ")) +
+        "\" style=\"background-image:url('/avatars/preset/" + esc(p) + "')\"></button>";
+    });
+    AV_COLORS.forEach(function (c, i) {
+      h += '<button type="button" class="avp-o' + (cur.kind === "initials" && cur.c === i ? " on" : "") + '" data-color="' + i + '" style="background:' + c + '">' + initial(nm) + "</button>";
+    });
+    h += '</div><div class="avp-btns"><button type="button" class="btn" data-avup="1">Upload photo</button><button type="button" class="btn" data-avrand="1">Random</button>' +
+      '<input type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden></div><div class="gate-err avp-err"></div>';
+    el.innerHTML = h;
+  }
+  el.onclick = function (e) {
+    var b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.preset) cur = { kind: "preset", id: b.dataset.preset };
+    else if (b.dataset.color) cur = { kind: "initials", c: +b.dataset.color };
+    else if (b.dataset.avrand) {
+      var all = (PRESETS || []).map(function (p) { return { kind: "preset", id: p }; }).concat(AV_COLORS.map(function (_, i) { return { kind: "initials", c: i }; }));
+      cur = all[Math.floor(Math.random() * all.length)];
+    } else if (b.dataset.avup) { el.querySelector("input[type=file]").click(); return; }
+    draw();
+  };
+  el.onchange = function (e) {
+    var f = e.target.files && e.target.files[0]; if (!f) return;
+    resizePhoto(f).then(function (blob) { cur = { kind: "photo", blob: blob, url: URL.createObjectURL(blob) }; draw(); })
+      .catch(function (er) { el.querySelector(".avp-err").textContent = er.message; });
+  };
+  draw();
+  loadPresets().then(draw);
+  return { value: function () { return cur; }, redraw: draw };
+}
 $("pwForm").addEventListener("submit", function (e) {
   e.preventDefault();
   var f = this; $("pwErr").textContent = "";
@@ -129,7 +234,7 @@ function afterLogin(me) {
 function boot() {
   var steps = Promise.resolve();
   var k = location.hash.match(/[#&]k=([^&]+)/), t = location.hash.match(/[#&]t=([^&]+)/);
-  var inv = location.hash.match(/[#&]i=([^&]+)/), invName = location.hash.match(/[#&]n=([^&]+)/);
+  var inv = location.hash.match(/[#&]i=([^&]+)/), invName = location.hash.match(/[#&]n=([^&]+)/), invFrom = location.hash.match(/[#&]f=([A-Za-z0-9_.-]{1,32})/);
   var lh = location.hash.match(/[#&]lh=([0-9]+\.[A-Za-z0-9_-]+)/);
   if (lh) { try { sessionStorage.setItem("disnuts-lh", lh[1]); } catch (_) {} }   // the Windows app's mic-reset helper
   if (k || t || inv || lh) history.replaceState(null, "", location.pathname);   // never leave secrets in the address bar
@@ -146,11 +251,8 @@ function boot() {
     .catch(function () {
       // An older browser login (the /hangout page keeps a token here): swap it for a real login once.
       var tok = null; try { tok = localStorage.getItem("disnuts-token"); } catch (_) {}
-      if (!tok && inv) {   // a friend's disnuts-NAME.exe with an invite: sign-up form, code filled in
-        showGate("signup");
-        $("signupForm").elements.code.value = decodeURIComponent(inv[1]);
-        if (invName) $("signupForm").elements.name.value = decodeURIComponent(invName[1]);
-        var pw = $("signupForm").elements.password; setTimeout(function () { pw.focus(); }, 0);
+      if (!tok && inv) {   // the Disnuts app with an invite: a friendly sign-up page, everything filled in
+        inviteSignup(decodeURIComponent(inv[1]), invName ? decodeURIComponent(invName[1]) : "", invFrom ? invFrom[1] : "");
         return;
       }
       if (!tok) { showGate("login"); return; }
@@ -173,9 +275,9 @@ function startApp() {
   $("gate").hidden = true; $("app").hidden = false;
   $("acctName").textContent = ME.name;
   $("meName").textContent = ME.name;
-  $("meAv").textContent = ME.name.charAt(0).toUpperCase();
+  renderMeAv();
   $("hostBtn").hidden = !ME.is_admin;
-  $("inviteBtn").hidden = !ME.is_admin;
+  $("inviteBtn").hidden = false;
   applyTheme();
   $("roHost").textContent = location.hostname;
   $("roAddr").textContent = location.host;
@@ -183,6 +285,7 @@ function startApp() {
   if (started) return;
   started = true;
   loadMembers();
+  loadNotices();
   loadClipsSummary();
   api("GET", "/api/channels").then(function (j) {
     j.channels.forEach(function (c) { if (channelList.indexOf(c.channel) < 0) channelList.push(c.channel); });
@@ -197,8 +300,20 @@ function startApp() {
 }
 
 function loadMembers() {
-  return api("GET", "/api/members").then(function (j) { members = j.members; renderMembers(); renderRail(); }).catch(function () {});
+  return api("GET", "/api/members").then(function (j) {
+    members = j.members;
+    var me = memberBy(ME && ME.name); if (me) ME.avatar = me.avatar;
+    renderMembers(); renderRail(); renderMeAv(); rerenderMsgs();
+  }).catch(function () {});
 }
+function renderMeAv() { var el = $("meAv"); if (el && ME) el.outerHTML = avHTML(ME.name, "", ' id="meAv"', ME.avatar || null); }
+/* ---- notices (your invite was used / approved, invite slots running low) ---- */
+function showNotices(list) {
+  if (!list || !list.length) return;
+  list.forEach(function (n, i) { setTimeout(function () { toast(n.text); }, i * 2800); });
+  api("POST", "/api/notices/seen", { upto: list[list.length - 1].id }).catch(function () {});
+}
+function loadNotices() { api("GET", "/api/notices").then(function (j) { showNotices(j.notices); }).catch(function () {}); }
 
 /* ================================================================ LIVE SOCKET (auto-reconnects) */
 var BOOT_WEB = (document.querySelector('meta[name="disnuts-web"]') || {}).content || "";
@@ -234,6 +349,8 @@ function connect() {
     }
     else if (m.type === "voice") { voiceRoster = m.peers; renderRail(); renderMembers(); updateReadout(); }
     else if (m.type === "wall") wallEvent(m);
+    else if (m.type === "notice") showNotices([m.notice]);
+    else if (m.type === "members") loadMembers();
     else if (m.type === "pong") { rtt = Math.round(performance.now() - m.t); updateReadout(); }
     else if (m.type === "hello" || m.type === "version") onServerVersion(m);
     else if (m.type === "error") { toast(m.error); if (m.logged_out) { leaveVoice(true); setTimeout(function () { location.replace("/"); }, 1200); } }
@@ -286,7 +403,7 @@ function renderRail() {
     if (u.name === ME.name && deaf) flags += I.headOff;
     if (u.sharing) flags += '<span class="live">LIVE</span>';
     if (S.mutes[nameKey(u.name)] && u.name !== ME.name) flags += '<span class="lm" title="Muted by you">M</span>';
-    h += '<div class="vu" data-vu="' + esc(u.name) + '"' + (u.name === ME.name ? "" : ' title="Volume / mute for you"') + '><div class="av ' + avClass(u.name) + '" data-talkname="' + esc(u.name) + '">' + initial(u.name) + "</div>" + esc(u.name) + '<span class="flags">' + flags + "</span></div>";
+    h += '<div class="vu" data-vu="' + esc(u.name) + '"' + (u.name === ME.name ? "" : ' title="Volume / mute for you"') + ">" + avHTML(u.name, "", ' data-talkname="' + esc(u.name) + '"') + esc(u.name) + '<span class="flags">' + flags + "</span></div>";
   });
   h += "</div>";
   $("chs").innerHTML = h;
@@ -370,7 +487,7 @@ function msgHTML(m, prev) {
   var cont = prev && !prev.deleted && !m.reply_to && prev.user === m.user && m.created_at - prev.created_at < 300 && fmtDay(prev.created_at) === fmtDay(m.created_at);
   var body = m.kind === "clip" ? clipHTML(clipInfo(m)) : '<div class="txt">' + linkify(m.text) + (m.edited_at ? ' <span class="ed" title="' + esc(new Date(m.edited_at * 1000).toLocaleString()) + '">(edited)</span>' : "") + "</div>";
   var day = !prev || fmtDay(prev.created_at) !== fmtDay(m.created_at) ? '<div class="day"><span class="lbl">' + esc(fmtDay(m.created_at)) + "</span></div>" : "";
-  return day + '<div class="msg' + (cont ? " cont" : "") + '" data-id="' + m.id + '"><div class="av ' + avClass(m.user) + '">' + initial(m.user) + "</div><div>" +
+  return day + '<div class="msg' + (cont ? " cont" : "") + '" data-id="' + m.id + '">' + avHTML(m.user) + "<div>" +
     (m.reply_to ? replyQuote(m) : "") +
     (cont ? "" : '<div class="who"><b>' + esc(m.user) + "</b><time>" + fmtTime(m.created_at) + "</time></div>") + body + "</div>" + msgActions(m) + "</div>";
 }
@@ -574,7 +691,7 @@ var uploadSeq = 0;
 function upload(file) {
   var ch = cur, id = "up" + (++uploadSeq);
   var card = document.createElement("div");
-  card.className = "msg"; card.innerHTML = '<div class="av ' + avClass(ME.name) + '">' + initial(ME.name) + '</div><div><div class="who"><b>' + esc(ME.name) + "</b><time>uploading</time></div>" +
+  card.className = "msg"; card.innerHTML = avHTML(ME.name) + '<div><div class="who"><b>' + esc(ME.name) + "</b><time>uploading</time></div>" +
     '<div class="upl" id="' + id + '"><div class="r"><span>' + esc(file.name) + '</span><span class="pct">0%</span></div><div class="track"><i></i></div>' +
     '<div class="sub"><span class="st">uploading to the Disnuts server</span><button class="x">Cancel</button></div></div></div>';
   var wrap = document.createElement("div"); wrap.className = "upl-wrap"; wrap.appendChild(card);
@@ -1488,7 +1605,7 @@ function renderTiles() {
     if (u.self && micState !== "ok" && micState !== "idle") st = " · no mic";
     if (u.self && voiceState === "reconnecting") st = " · reconnecting";
     var lm = u.rec && S.mutes[nameKey(u.name)];
-    h += '<div class="tile" data-tile="' + esc(u.id) + '"><div class="av big ' + avClass(u.name) + '" data-talk="' + esc(u.id) + '">' + initial(u.name) + "</div>" +
+    h += '<div class="tile" data-tile="' + esc(u.id) + '">' + avHTML(u.name, "big", ' data-talk="' + esc(u.id) + '"') +
       '<span class="cap' + (u.mic ? "" : " muted") + '">' + esc(u.name) + (u.self ? " (you)" : "") + esc(st) + (lm ? " · muted by you" : "") + flags + "</span>" +
       (u.sharing && watchingId !== u.id ? '<button class="watch" data-watch="' + esc(u.id) + '">' + (u.self ? "PREVIEW" : "WATCH") + "</button>" : "") +
       (S.adv.statsOverlay && u.rec ? '<span class="stats" data-stats="' + esc(u.id) + '">' + esc(statsText(u.rec)) + "</span>" : "") +
@@ -1701,6 +1818,12 @@ function cBind(id) {
   return '<button class="kbd' + (rec ? " rec" : "") + (c ? "" : " unset") + '" data-bind="' + id + '">' + esc(rec ? "Press keys… (Esc cancels)" : comboLabel(c)) + "</button>";
 }
 
+var accPick = null;
+function saveMyAvatar() {
+  var av = accPick && accPick.value(); if (!av) return;
+  var p = av.kind === "photo" ? (av.blob ? uploadPhoto(av.blob) : Promise.resolve({ avatar: av })) : api("PUT", "/api/me/avatar", { avatar: av });
+  p.then(function (j) { ME.avatar = j.avatar; toast("Picture saved"); loadMembers(); }).catch(function (er) { toast(er.message); });
+}
 function renderSettings() {
   document.querySelectorAll("#setNav [data-sec]").forEach(function (b) { b.classList.toggle("on", b.dataset.sec === setSec); });
   $("setNav").querySelector("[data-sec=host]").hidden = !(ME && ME.is_admin);
@@ -1708,7 +1831,7 @@ function renderSettings() {
   var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, privacy: secPrivacy, advanced: secAdvanced, host: secHost }[setSec]();
   var body = $("setBody"), top = body.scrollTop;
   body.innerHTML = h; body.scrollTop = top;
-  if (setSec === "account") loadSessions();
+  if (setSec === "account") { loadSessions(); accPick = avPicker($("accAv"), function () { return ME.name; }, ME.avatar || null); }
   if (setSec === "host") loadPeople();
   if (setSec === "privacy" && ME.is_admin) api("GET", "/api/server-settings").then(function (j) { var t = $("phTog"); if (t) t.checked = j.settings.deleted_placeholder; }).catch(function () {});
   if (setSec === "advanced") { var el = $("dbgLog"); if (el) { el.textContent = LOG.join("\n"); el.scrollTop = el.scrollHeight; } }
@@ -1782,6 +1905,7 @@ function secKeys() {
 function secAccount() {
   var h = "<h2>Account</h2>";
   h += sRow("Name", '<b class="mono">' + esc(ME.name) + "</b>" + (ME.is_admin ? ' <span class="snote">host</span>' : ""), "");
+  h += '<h3>Picture</h3><div class="avpick" id="accAv"></div><div class="meter-row"><button class="btn accent" id="accAvSave">Save picture</button><span class="snote">Everyone sees it next to your name.</span></div>';
   h += '<h3>Change password</h3><form id="spwForm" class="sform"><input name="name" autocomplete="username" hidden value="' + esc(ME.name) + '">' +
     '<label>Current password<input class="in" name="old" type="password" autocomplete="current-password" required></label>' +
     '<label>New password<input class="in" name="pw" type="password" autocomplete="new-password" minlength="8" required></label>' +
@@ -1822,33 +1946,70 @@ function typedConfirm(title, html, word, label, run) {
   $("tcIn").focus();
 }
 function secHost() {
-  return '<h2>People</h2><p class="snote">Everyone with an account or a network invite. Inviting and removing change the private network, so they only work in Disnuts on the host PC.</p>' +
-    '<div class="meter-row"><button class="btn accent" id="hInvite">Invite a friend</button><span class="snote" id="hWhere"></span></div><div class="ulist" id="peopleList"><div class="urow"><span class="s">loading…</span></div></div>';
+  return '<h2>People</h2><p class="snote">Everyone on your server, and who invited them.</p>' +
+    '<div class="meter-row"><button class="btn accent" id="hInvite">Invite a friend</button><span class="snote" id="hWhere"></span></div>' +
+    '<div id="slotBox"></div><div id="reqBox"></div><div class="ulist" id="peopleList"><div class="urow"><span class="s">loading…</span></div></div>' +
+    "<h3>Invites</h3>" +
+    sRow("Members can invite friends", "Off: only you can invite people.", '<label class="tg"><input type="checkbox" id="ivMembers"><span></span></label>') +
+    sRow("Ask me first", "Members' invites wait for your OK (one click, up here).", '<label class="tg"><input type="checkbox" id="ivApproval"><span></span></label>') +
+    sRow("Invites per member", "Open and used invites each member can have (you have no limit).", '<input class="in num" id="ivMax" type="number" min="0" max="100">') +
+    sRow("Invite links work for", "Hours. After that the link stops working.", '<input class="in num" id="ivHours" type="number" min="1" max="720">');
 }
+var peopleCache = {};
 function loadPeople() {
+  api("GET", "/api/host/invites").then(function (j) {
+    var el = $("reqBox"); if (!el) return;
+    var reqs = j.invites.filter(function (i) { return i.status === "requested"; });
+    el.innerHTML = reqs.length ? '<h3>Waiting for your OK</h3><div class="ulist">' + reqs.map(function (i) {
+      return '<div class="urow"><span class="n">' + esc(i.name) + '</span><span class="s">invited by ' + esc(i.inviter) + "</span>" +
+        '<button class="btn accent" data-approve="' + i.id + '">Approve</button><button class="btn" data-deny="' + i.id + '">No</button></div>';
+    }).join("") + "</div>" : "";
+  }).catch(function () {});
+  loadPeopleList();
+}
+function loadPeopleList() {
   api("GET", "/api/host/people").then(function (j) {
     var el = $("peopleList"); if (!el) return;
-    $("hWhere").textContent = j.from_host_pc ? "" : "You're not on the host PC: inviting and removing are off here.";
-    $("hInvite").disabled = !j.from_host_pc;
+    $("hWhere").textContent = j.from_host_pc ? "" : "You're not on the host PC: adding invite slots and removing people only work there.";
+    var st = j.settings || {};
+    if ($("ivMembers")) { $("ivMembers").checked = !!st.members_can_invite; $("ivApproval").checked = !!st.invite_approval; $("ivMax").value = st.max_invites; $("ivHours").value = st.invite_hours; }
+    var sl = j.slots;
+    $("slotBox").innerHTML = !sl ? "" : '<div class="srow' + (sl.low ? " warn" : "") + '"><div class="sl"><div class="st">Invite slots: ' + sl.free + ' free</div><div class="sh">' +
+      (sl.low ? "Running low. " : "") + "Each invite uses two. " + sl.member + " in use by people, " + sl.invite + " in open invites" +
+      (sl.unapplied ? ", " + sl.unapplied + " not switched on yet" : "") + '.</div></div><div class="sctl">' +
+      '<button class="btn accent" id="slotAdd"' + (j.from_host_pc ? "" : " disabled") + ">Add 5 invite slots</button>" +
+      (sl.pending_cleanup ? '<button class="btn" id="slotClean"' + (j.from_host_pc ? "" : " disabled") + ' title="Removed people are already blocked; this drops their old access for good (Windows asks once for admin)">Clean up (' + sl.pending_cleanup + ")</button>" : "") +
+      "</div></div>";
+    peopleCache = {};
     el.innerHTML = j.people.map(function (p) {
-      var st = [p.is_admin ? "host" : "", p.account ? (p.has_password ? "account" : "account, no password yet") : "invited, not signed up", p.device ? p.ip : "no network invite"].filter(Boolean).join(" · ");
-      return '<div class="urow"><span class="n">' + esc(p.name) + '</span><span class="s">' + esc(st) + "</span>" +
-        (p.is_admin ? "" : '<button class="btn" data-newcode="' + esc(p.name) + '"' + (j.from_host_pc ? "" : " disabled") + ">New code</button>" +
+      peopleCache[p.name.toLowerCase()] = p;
+      var t = [p.is_admin ? "host" : "", p.account ? (p.has_password ? "" : "no password yet") : "invited, not signed up",
+        p.invited_by ? "invited by " + p.invited_by : "", p.invited ? "invited " + p.invited : ""].filter(Boolean).join(" · ");
+      return '<div class="urow">' + avHTML(p.name) + '<span class="n">' + esc(p.name) + '</span><span class="s">' + esc(t) + "</span>" +
+        (p.is_admin ? "" : (p.device && !p.invited_by && !p.account ? '<button class="btn" data-newcode="' + esc(p.name) + '"' + (j.from_host_pc ? "" : " disabled") + ">New link</button>" : "") +
         '<button class="btn danger" data-remove="' + esc(p.name) + '" data-acc="' + (p.account ? 1 : 0) + '"' + (j.from_host_pc ? "" : " disabled") + ">Remove</button>") + "</div>";
     }).join("") || '<div class="urow"><span class="s">Nobody yet.</span></div>';
   }).catch(function (e) { var el = $("peopleList"); if (el) el.innerHTML = '<div class="urow"><span class="s">' + esc(e.message) + "</span></div>"; });
 }
+function hostSlotAction(path, body, btn) {
+  btn.disabled = true; var t = btn.textContent; btn.textContent = "Working… (check for a Windows prompt)";
+  api("POST", path, body).then(function (j) {
+    toast(j.applied ? "Done" : "Not switched on yet: the Windows admin prompt was declined");
+    loadPeopleList();
+  }).catch(function (er) { toast(er.message); btn.disabled = false; btn.textContent = t; });
+}
 function removePerson(name, hasAccount) {
+  var p = peopleCache[name.toLowerCase()] || {};
   openDlg("REMOVE " + name.toUpperCase(),
-    "<p>Take <b>" + esc(name) + "</b> off your private network" + (hasAccount ? " and delete their Disnuts account" : "") + "? Their invite stops working. " +
-    (hasAccount ? "They're logged out right away." : "") + " Windows may ask once for admin on this PC.</p>" +
-    (hasAccount ? '<label class="pm-r" style="margin-top:10px;font:12px var(--mono)"><input type="checkbox" id="rmKeep"> keep their account (only remove the network invite)</label>' : ""),
+    "<p>Remove <b>" + esc(name) + "</b>" + (hasAccount ? " and delete their Disnuts account" : "") + "? They're blocked right away, and invite links they sent stop working.</p>" +
+    (p.invited ? '<label class="pm-r" style="margin-top:10px;font:12px var(--mono)"><input type="checkbox" id="rmAlso"> also remove the ' + p.invited + " " + (p.invited === 1 ? "person" : "people") + " they invited</label>" : "") +
+    (hasAccount ? '<label class="pm-r" style="margin-top:10px;font:12px var(--mono)"><input type="checkbox" id="rmKeep"> keep their account (only block their connection)</label>' : ""),
     '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn danger" id="rmGo">Remove</button>');
   $("rmGo").onclick = function () {
     var keep = $("rmKeep") && $("rmKeep").checked;
     this.disabled = true;
-    api("POST", "/api/host/remove", { name: name, account: !keep }).then(function (j) {
-      closeDlg(); toast(name + " was removed" + (j.applied === false ? " (network change not applied yet)" : ""));
+    api("POST", "/api/host/remove", { name: name, account: !keep, also_invited: !!($("rmAlso") && $("rmAlso").checked) }).then(function (j) {
+      closeDlg(); toast(name + " was removed" + (j.also_removed && j.also_removed.length ? ", and " + j.also_removed.join(", ") : ""));
       loadMembers(); if (setSec === "host") loadPeople();
     }).catch(function (er) { closeDlg(); toast(er.message); });
   };
@@ -1918,6 +2079,9 @@ $("setBody").addEventListener("input", function (e) {
 });
 $("setBody").addEventListener("change", function (e) {
   var el = e.target;
+  var iv = { ivMembers: ["members_can_invite", function () { return el.checked; }], ivApproval: ["invite_approval", function () { return el.checked; }],
+    ivMax: ["max_invites", function () { return Math.round(+el.value); }], ivHours: ["invite_hours", function () { return Math.round(+el.value); }] }[el.id];
+  if (iv) { var o = {}; o[iv[0]] = iv[1](); api("PUT", "/api/server-settings", o).then(function () { toast("Saved"); }).catch(function (er) { toast(er.message); loadPeopleList(); }); return; }
   if (el.id === "phTog") { api("PUT", "/api/server-settings", { deleted_placeholder: el.checked }).catch(function (er) { toast(er.message); el.checked = !el.checked; }); return; }
   if (el.dataset.s && el.type !== "range") {
     setS(el.dataset.s, coerce(el.dataset.s, el));
@@ -1949,7 +2113,11 @@ $("setBody").addEventListener("click", function (e) {
   else if (b.id === "purgeOldGo") { var dd = Math.max(1, +$("purgeDays").value || 0);
     typedConfirm("DELETE OLD MESSAGES", "<p>Delete every message and clip older than <b>" + dd + " day" + (dd === 1 ? "" : "s") + "</b>, in all channels, for everyone?</p>", "DELETE", "Delete",
       function () { return api("POST", "/api/host/purge", { older_than_days: dd }); }); }
-  else if (d.newcode) inviteFriend(d.newcode);
+  else if (d.newcode) hostNewLink(d.newcode);
+  else if (d.approve || d.deny) api("POST", "/api/host/invites/" + (d.approve || d.deny) + (d.approve ? "/approve" : "/deny")).then(function () { toast(d.approve ? "Approved: they'll get their link" : "Turned down"); loadPeople(); }).catch(function (er) { toast(er.message); });
+  else if (b.id === "slotAdd") hostSlotAction("/api/host/slots", { count: 5 }, b);
+  else if (b.id === "slotClean") hostSlotAction("/api/host/cleanup", {}, b);
+  else if (b.id === "accAvSave") saveMyAvatar();
   else if (d.remove) removePerson(d.remove, d.acc === "1");
   else if (b.id === "resetKeys") { if (confirm("Reset every keybind to its default?")) { S.keybinds = clone(DEFAULTS.keybinds); saveSettings(); applySettings(); renderSettings(); } }
   else if (b.id === "micTestBtn") { if (micTest) stopMicTest(); else startMicTest(); }
@@ -2042,7 +2210,7 @@ function renderMembers() {
     var k = m.name.toLowerCase(), v = inV[k];
     var st = v ? "in Squad" + (v.sharing ? " · sharing" : "") : on[k] ? "online" : "offline";
     if (m.is_admin) st += " · host";
-    h += '<div class="mem"' + (on[k] || v ? "" : ' style="opacity:.55"') + '><div class="av ' + avClass(m.name) + '">' + initial(m.name) + '</div><div><div class="n">' + esc(m.name) +
+    h += '<div class="mem"' + (on[k] || v ? "" : ' style="opacity:.55"') + '>' + avHTML(m.name) + '<div><div class="n">' + esc(m.name) +
       (m.name === ME.name ? " (you)" : "") + '</div><div class="s">' + esc(st) + "</div></div></div>";
   });
   $("memList").innerHTML = h;
@@ -2088,35 +2256,53 @@ function newInvite() {
 }
 $("inviteBtn").addEventListener("click", function () { inviteFriend(""); });
 
-/* host: invite a friend into the private network + server, from the app (same as `disnuts invite NAME`) */
+/* invite a friend: a one-click link that works once. Members too, if the host allows it. */
+var IV_STATUS = { active: "link not used yet", claimed: "opening Disnuts…", used: "joined", expired: "expired", revoked: "cancelled",
+  requested: "waiting for the host", denied: "not approved", pending: "…" };
 function inviteFriend(name) {
-  openDlg("INVITE A FRIEND",
-    '<form id="invForm"><label class="fld">Their name<input class="in" name="name" maxlength="24" autocapitalize="off" spellcheck="false" required value="' + esc(name) + '"></label>' +
-    '<div class="gate-err" id="invErr"></div><p style="font-size:12px">Adds them to your private network (Windows asks once for admin on this PC) and makes the text they paste into Disnuts. For someone already invited, this makes a fresh one.</p></form>',
-    '<button class="btn" id="invWeb" title="Only a sign-up code for the web page, for someone already on the network">Web sign-up code</button><span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn accent" id="invGo">Invite</button>');
-  var f = $("invForm");
-  function go(e) {
-    if (e) e.preventDefault();
-    var n = f.elements.name.value.trim(); if (!n) return;
-    $("invGo").disabled = true; $("invErr").textContent = ""; $("invGo").textContent = "Working… (check for a Windows prompt)";
-    api("POST", "/api/host/invite", { name: n }).then(showInviteCode).catch(function (er) {
-      if (!$("invErr")) return;
-      $("invErr").textContent = er.message; $("invGo").disabled = false; $("invGo").textContent = "Invite";
-    });
-  }
-  f.addEventListener("submit", go); $("invGo").onclick = go; $("invWeb").onclick = newInvite;
-  f.elements.name.focus();
+  api("GET", "/api/invites").then(function (st) {
+    var list = st.invites.map(function (i) {
+      return '<div class="urow"><span class="n">' + esc(i.name) + '</span><span class="s">' + esc(IV_STATUS[i.status] || i.status) + "</span>" +
+        (i.status === "active" ? '<button class="btn" data-ivlink="' + i.id + '">Copy link</button>' : "") +
+        (/^(active|requested)$/.test(i.status) ? '<button class="btn" data-ivcancel="' + i.id + '">Cancel</button>' : "") + "</div>";
+    }).join("");
+    var lim = st.limit === null ? "" : st.used + " of " + st.limit + " invites used. ";
+    openDlg("INVITE A FRIEND",
+      (st.can_invite ? '<form id="invForm"><label class="fld">Their name<input class="in" name="name" maxlength="24" autocapitalize="off" spellcheck="false" required value="' + esc(name) + '"></label>' +
+        '<div class="gate-err" id="invErr"></div><p style="font-size:12px">' + lim + "You get a link to send them. It works once" + (st.approval ? ", after the host says OK" : "") + ", for " + st.hours + " hours.</p></form>"
+        : '<p class="gate-err">' + esc(st.reason) + "</p>") +
+      (list ? '<h3 style="margin:14px 0 6px;font-size:12px">Your invites</h3><div class="ulist" id="invList">' + list + "</div>" : ""),
+      '<span class="grow"></span><button class="btn" data-close="1">Close</button>' + (st.can_invite ? '<button class="btn accent" id="invGo">Make link</button>' : ""));
+    var f = $("invForm");
+    function go(e) {
+      if (e) e.preventDefault();
+      var n = f.elements.name.value.trim(); if (!n) return;
+      $("invGo").disabled = true; $("invErr").textContent = "";
+      api("POST", "/api/invites", { name: n }).then(function (j) {
+        if (j.link) showInviteLink(j.invite.name, j.link, j.invite.expires_at);
+        else { closeDlg(); toast("Sent to the host. You'll get a notice when it's OK'd."); }
+      }).catch(function (er) { if (!$("invErr")) return; $("invErr").textContent = er.message; $("invGo").disabled = false; });
+    }
+    if (f) { f.addEventListener("submit", go); $("invGo").onclick = go; f.elements.name.focus(); }
+    var l = $("invList");
+    if (l) l.onclick = function (e) {
+      var b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.ivlink) api("GET", "/api/invites/" + b.dataset.ivlink + "/link").then(function (j) { copyText(j.link, b); }).catch(function (er) { toast(er.message); });
+      else if (b.dataset.ivcancel && confirm("Cancel this invite? The link stops working.")) api("POST", "/api/invites/" + b.dataset.ivcancel + "/cancel").then(function () { inviteFriend(""); }).catch(function (er) { toast(er.message); });
+    };
+  }).catch(function (e) { toast(e.message); });
 }
-function showInviteCode(j) {
-  openDlg("INVITE FOR " + j.name.toUpperCase(),
-    "<p>Send this to <b>" + esc(j.name) + "</b> privately (a direct text, not a group chat): it works like a password. They download Disnuts, open it, and paste it.</p>" +
-    '<div class="secret invcode" id="invCode">' + esc(j.code) + "</div>" +
-    '<button class="btn accent big" id="invCopy">Copy</button>' +
-    (j.applied ? "" : '<p class="gate-err" style="margin-top:8px">The network change isn\'t switched on yet (the Windows admin prompt was declined). Click Invite again and choose Yes, or run <code>disnuts apply-wg</code> as admin.</p>') +
-    '<dl class="kv"><dt>network address</dt><dd>' + esc(j.ip) + "</dd>" + (j.expires_at ? "<dt>sign-up works until</dt><dd>" + esc(new Date(j.expires_at * 1000).toLocaleString()) + "</dd>" : "") + "</dl>",
+function showInviteLink(name, link, expires) {
+  openDlg("INVITE FOR " + name.toUpperCase(),
+    "<p>Send this link to <b>" + esc(name) + "</b> privately (a direct message, not a group chat). It works once" +
+    (expires ? ", until " + esc(new Date(expires * 1000).toLocaleString()) : "") + ". They click it, download Disnuts and open it: that's all.</p>" +
+    '<div class="secret invcode">' + esc(link) + "</div>" + '<button class="btn accent big" id="invCopy">Copy link</button>',
     '<span></span><button class="btn" data-close="1">Done</button>', true);
-  $("invCopy").onclick = function () { copyText(j.code, this); };
-  if ($("setScrim") && !$("setScrim").hidden && setSec === "host") renderSettings();
+  $("invCopy").onclick = function () { copyText(link, this); };
+}
+/* host: a fresh link for someone added the old way (`disnuts invite NAME`) */
+function hostNewLink(name) {
+  api("POST", "/api/host/invite", { name: name }).then(function (j) { showInviteLink(j.name, j.link, j.expires_at); }).catch(function (er) { toast(er.message); });
 }
 
 function hostTools() {

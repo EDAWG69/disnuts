@@ -496,3 +496,70 @@ def run_service():
             raise SystemExit("`disnuts tunnel-service` is started by Windows as the DisnutsTunnel service "
                              "(DisnutsSetup.exe installs it). There's nothing to do here.")
         raise SystemExit(f"service start failed ({err})")
+
+
+# ---- install / remove (run by DisnutsSetup.exe, already elevated) ------------------------------------
+def _protected_location(exe: Path) -> bool:
+    """The service runs this exe as SYSTEM: it must sit where only administrators can write (Program Files)."""
+    roots = [os.environ.get(k) for k in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")]
+    return any(r and same_path(os.path.commonpath([str(exe), r]), r) for r in roots if r)
+
+
+def install_service(exe: Path) -> str:
+    exe = Path(exe).resolve()
+    if not _protected_location(exe):
+        raise SystemExit(f"Refusing to register the service for {exe}: install Disnuts under Program Files first.")
+    a = ctypes.WinDLL("advapi32", use_last_error=True)
+    a.OpenSCManagerW.restype = a.CreateServiceW.restype = a.OpenServiceW.restype = wintypes.HANDLE
+    a.CreateServiceW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                 wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
+                                 wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    a.OpenServiceW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD]
+    a.ChangeServiceConfigW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR,
+                                       wintypes.LPCWSTR, ctypes.c_void_p, wintypes.LPCWSTR, wintypes.LPCWSTR,
+                                       wintypes.LPCWSTR, wintypes.LPCWSTR]
+    a.ChangeServiceConfig2W.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p]
+    a.StartServiceW.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p]
+    a.CloseServiceHandle.argtypes = [wintypes.HANDLE]
+    cmd = f'"{exe}" tunnel-service'
+    scm = a.OpenSCManagerW(None, None, 0x2)                     # SC_MANAGER_CREATE_SERVICE
+    if not scm:
+        raise SystemExit("Registering the service needs admin.")
+    try:
+        svc = a.CreateServiceW(scm, SERVICE_NAME, "Disnuts connection", 0xF01FF, 0x10, 2, 1, cmd,
+                               None, None, None, None, None)   # own process, auto start, LocalSystem
+        if not svc and ctypes.get_last_error() == 1073:          # already there: point it at this exe
+            svc = a.OpenServiceW(scm, SERVICE_NAME, 0xF01FF)
+            if svc:
+                a.ChangeServiceConfigW(svc, 0x10, 2, 1, cmd, None, None, None, None, None, None)
+        if not svc:
+            raise SystemExit(f"Couldn't register the service ({ctypes.get_last_error()}).")
+        desc = ctypes.c_wchar_p("Connects Disnuts to your friends' server when the Disnuts app asks, "
+                                "so Windows doesn't need to ask for admin every time.")
+        a.ChangeServiceConfig2W(svc, 1, ctypes.byref(desc))     # SERVICE_CONFIG_DESCRIPTION
+        a.StartServiceW(svc, 0, None)
+        a.CloseServiceHandle(svc)
+    finally:
+        a.CloseServiceHandle(scm)
+    return cmd
+
+
+def uninstall_service():
+    a = ctypes.WinDLL("advapi32", use_last_error=True)
+    a.OpenSCManagerW.restype = a.OpenServiceW.restype = wintypes.HANDLE
+    a.OpenServiceW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD]
+    a.ControlService.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p]
+    a.DeleteService.argtypes = [wintypes.HANDLE]
+    a.CloseServiceHandle.argtypes = [wintypes.HANDLE]
+    scm = a.OpenSCManagerW(None, None, 0x1)
+    if not scm:
+        return
+    try:
+        svc = a.OpenServiceW(scm, SERVICE_NAME, 0x10000 | 0x20)  # DELETE | SERVICE_STOP
+        if svc:
+            buf = (wintypes.DWORD * 7)()
+            a.ControlService(svc, 1, buf)                        # STOP
+            a.DeleteService(svc)
+            a.CloseServiceHandle(svc)
+    finally:
+        a.CloseServiceHandle(scm)

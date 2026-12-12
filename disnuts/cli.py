@@ -509,8 +509,14 @@ def cmd_tunnel_up(args):
 
 
 def cmd_tunnel_service(args):
-    from .tunsvc import run_service
-    run_service()
+    from . import tunsvc
+    if args.install:
+        from .connect import exe_path
+        print("Registered:", tunsvc.install_service(exe_path()))
+    elif args.uninstall:
+        tunsvc.uninstall_service()
+    else:
+        tunsvc.run_service()
 
 
 def cmd_open_link(args):
@@ -783,6 +789,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_connect)
 
     s = sub.add_parser("tunnel-service", help="(Windows service, installed by DisnutsSetup) connects without admin prompts")
+    s.add_argument("--install", action="store_true", help="(installer, admin) register and start the service")
+    s.add_argument("--uninstall", action="store_true", help="(uninstaller, admin) stop and remove it")
     s.set_defaults(func=cmd_tunnel_service)
 
     s = sub.add_parser("open-link", help="open a disnuts:// or join link (the installer registers this)")

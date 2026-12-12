@@ -395,7 +395,7 @@ def main():
             step("host: invite a friend from the app (no network on this test PC -> plain error), People list")
             pa.click("#inviteBtn")
             pa.fill("#invForm [name=name]", "dave"); pa.click("#invGo")
-            expect(pa.locator("#invErr")).to_contain_text("no private network on this PC", timeout=10000)
+            expect(pa.locator("#invErr")).to_contain_text("no private network set up for invites", timeout=10000)
             pa.keyboard.press("Escape")
             assert pb.evaluate("fetch('/api/host/invite', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{\"name\":\"x\"}'}).then(r => r.status)") == 403
             pa.keyboard.press("Control+Comma"); pa.click("#setNav [data-sec=host]")
@@ -439,6 +439,7 @@ def main():
             pc.click("#menuBtn") if pc.locator("#navScrim").is_visible() else None
             pc.evaluate("document.getElementById('meGear').click()")
             pc.click("#setNav [data-sec=account]")
+            pc.wait_for_timeout(300); pc.screenshot(path=str(shots / "45-account-mobile.png"))
             pc.once("dialog", lambda d: d.accept()); pc.click("#sLogoutAll")
             expect(pc.locator("#loginForm")).to_be_visible(timeout=10000)
             pc2.reload(); expect(pc2.locator("#loginForm")).to_be_visible(timeout=10000)

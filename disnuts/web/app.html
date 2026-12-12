@@ -25,13 +25,16 @@
       <div class="note">Forgot it? Ask the host to reset your password.</div>
     </form>
     <form class="gate-form" id="signupForm" hidden autocomplete="on">
-      <label>Invite code<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" required></label>
+      <div class="gate-welcome" id="suWelcome" hidden></div>
+      <label id="suCode">Invite code<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX" required></label>
       <label>Name<input name="name" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="24" required></label>
       <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
       <label>Password again<input name="password2" type="password" autocomplete="new-password" minlength="8" required></label>
+      <div class="lbl-plain">Picture</div>
+      <div class="avpick" id="suAv"></div>
       <div class="gate-err" id="signupErr"></div>
       <button class="go" type="submit">SIGN UP</button>
-      <div class="note">The host gives you a one-time invite code. Names: letters, digits, _ . -</div>
+      <div class="note" id="suNote">The host gives you a one-time invite code. Names: letters, digits, _ . -</div>
     </form>
     <form class="gate-form" id="pwForm" hidden autocomplete="on">
       <div class="note" id="pwNote">Pick a password so you can log in from any device.</div>

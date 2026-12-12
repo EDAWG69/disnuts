@@ -200,3 +200,14 @@ def test_service_not_installed_means_fallback():
     if os.name != "nt":
         pytest.skip("Windows only")
     assert tunsvc.request("status", name=r"\\.\pipe\disnuts-nobody-" + secrets.token_hex(4))["ok"] is False
+
+
+def test_service_only_registers_from_program_files(monkeypatch, tmp_path):
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setenv("ProgramW6432", r"C:\Program Files")
+    monkeypatch.setenv("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    assert tunsvc._protected_location(tunsvc.Path(r"C:\Program Files\Disnuts\disnuts.exe"))
+    assert not tunsvc._protected_location(tunsvc.Path(r"C:\Users\x\Downloads\disnuts.exe"))
+    assert not tunsvc._protected_location(tunsvc.Path(r"C:\Program Files Evil\disnuts.exe"))
+    with pytest.raises(SystemExit, match="Program Files"):
+        tunsvc.install_service(tmp_path / "disnuts.exe")     # refused before touching the service manager

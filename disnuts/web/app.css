@@ -614,3 +614,19 @@ svg{display:block}
 .pm-b.danger:hover{background:#b8322a;color:#fff}
 .dq{margin:8px 0;padding:6px 10px;border-left:3px solid var(--line);color:var(--text2);font-size:13px;white-space:pre-wrap;word-break:break-word;max-height:120px;overflow:auto}
 .in.num{width:80px}
+
+/* avatars: photos and portraits fill the tile; colored initials use inline colors */
+.av.pic{background-size:cover;background-position:center;background-color:var(--bg3)}
+.av.xl{width:72px;height:72px;font-size:28px}
+.urow .av{width:22px;height:22px;font-size:10px;margin-right:2px}
+.avpick{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;align-items:start;margin:4px 0 8px}
+.avp-prev{grid-row:span 2}
+.avp-opts{display:flex;flex-wrap:wrap;gap:5px;max-height:132px;overflow:auto}
+.avp-o{width:30px;height:30px;border:1px solid var(--line2);font:700 11px/1 var(--mono);color:#fff;background-size:cover;background-position:center;padding:0}
+.avp-o.on{outline:2px solid var(--accent);outline-offset:1px}
+.avp-btns{display:flex;gap:6px}
+.avpick .avp-err{grid-column:1/-1;min-height:0}
+.gate-welcome{font-size:15px;margin:0 0 10px;color:var(--text)}
+.lbl-plain{font-size:12px;color:var(--text2);margin-top:4px}
+.srow.warn .st{color:var(--accent)}
+
