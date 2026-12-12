@@ -117,6 +117,36 @@ CREATE TABLE IF NOT EXISTS clips (
     channel TEXT NOT NULL,
     created_at REAL NOT NULL
 );
+-- v1.0 reactions + EBT-REWARDS (XP); see xp.py. New tables only, so old servers just gain them.
+CREATE TABLE IF NOT EXISTS reactions (
+    message_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    emoji TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (message_id, user_id, emoji)
+);
+CREATE TABLE IF NOT EXISTS xp_users (
+    user_id INTEGER PRIMARY KEY,
+    total INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS xp_events (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    amount INTEGER NOT NULL,
+    message_id INTEGER,
+    from_user INTEGER,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS xp_events_day ON xp_events(user_id, day, bucket);
+CREATE INDEX IF NOT EXISTS xp_events_msg ON xp_events(message_id);
+CREATE TABLE IF NOT EXISTS xp_paid (
+    message_id INTEGER NOT NULL,
+    from_user INTEGER NOT NULL,
+    PRIMARY KEY (message_id, from_user)
+);
 """
 
 DEFAULT_CHANNEL = "general"
@@ -376,6 +406,8 @@ class DB:
         self.conn.execute("DELETE FROM hangout_codes WHERE user_id=?", (row["id"],))
         self.conn.execute("DELETE FROM user_settings WHERE user_id=?", (row["id"],))
         self.conn.execute("DELETE FROM notices WHERE user_id=?", (row["id"],))
+        self.conn.execute("DELETE FROM reactions WHERE user_id=?", (row["id"],))
+        self.conn.execute("DELETE FROM xp_users WHERE user_id=?", (row["id"],))
         return self.conn.execute("DELETE FROM users WHERE id=?", (row["id"],)).rowcount > 0
 
     # ---- accounts: passwords + browser sessions -----------------------------------
@@ -590,6 +622,7 @@ class DB:
         rows = [dict(r) for r in self.conn.execute(f"SELECT id, channel, clip_id FROM messages WHERE {where}", args)]
         if rows:
             self.conn.execute(f"DELETE FROM messages WHERE {where}", args)
+            self.conn.executemany("DELETE FROM reactions WHERE message_id=?", [(r["id"],) for r in rows])
             for cid in [r["clip_id"] for r in rows if r["clip_id"]]:
                 self.conn.execute("DELETE FROM clips WHERE id=?", (cid,))
         return rows
