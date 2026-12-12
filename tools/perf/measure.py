@@ -230,6 +230,10 @@ def main():
             pb.evaluate("""() => { navigator.mediaDevices.getDisplayMedia = () => navigator.mediaDevices.getUserMedia(
                 { video: { width: { exact: 1920 }, height: { exact: 1080 }, frameRate: 30 }, audio: false }).then(s => (window.__perfShare = s)); }""")
             pb.click("#shareBtn")
+            time.sleep(0.5)
+            go = pb.locator("#sqGo")           # 1.0: Share opens the share step; its Share button starts it
+            if go.count() and go.is_visible():
+                go.click()
             time.sleep(2)
             w = pa.locator("[data-watch]")
             if w.count():
