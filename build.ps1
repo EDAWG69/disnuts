@@ -13,6 +13,10 @@
 # download.wireguard.com by fetch-wireguard-nt.ps1 (pinned version + SHA-256, signature checked)
 # and only bundled into the exe; it is never committed (its license is not the repo's).
 #
+# The app window is WebView2 through pywebview + pythonnet (requirements-dev.txt, Windows only), bundled with
+# Nuitka's pywebview plugin. Without them, or without the WebView2 runtime on the PC, disnuts.exe opens
+# Chrome/Edge in app mode instead (disnuts\appwindow.py).
+#
 # Per-person exes are not rebuilt: package-for.ps1 appends that person's profile to dist\disnuts.exe.
 #
 # Then dist\DisnutsSetup.exe (the installer friends get) is compiled from installer\disnuts.iss with
@@ -47,6 +51,8 @@ if ($PyInstaller) {
         --distpath dist --workpath build --specpath build `
         --add-data "$PSScriptRoot\disnuts\hangout.html;disnuts" `
         --add-data "$PSScriptRoot\disnuts\web;disnuts\web" `
+        --add-data "$PSScriptRoot\disnuts\disnuts.ico;disnuts" `
+        --collect-all webview --hidden-import clr `
         --add-binary "$dll;." `
         run_disnuts.py
     if ($LASTEXITCODE) { throw 'PyInstaller failed' }
@@ -58,6 +64,9 @@ if ($PyInstaller) {
         --include-data-files="$PSScriptRoot\disnuts\hangout.html=disnuts\hangout.html" `
         --include-data-dir="$PSScriptRoot\disnuts\web=disnuts\web" `
         --include-data-files="$dll=disnuts\wireguard.dll" `
+        --include-data-files="$PSScriptRoot\disnuts\disnuts.ico=disnuts\disnuts.ico" `
+        --enable-plugin=pywebview `
+        --windows-icon-from-ico="$PSScriptRoot\disnuts\disnuts.ico" `
         --windows-console-mode=force `
         --company-name=Disnuts --product-name=Disnuts `
         --file-version=$nv --product-version=$nv `

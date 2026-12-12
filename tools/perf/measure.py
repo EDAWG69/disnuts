@@ -20,6 +20,14 @@ cores). Memory is private bytes summed over the browser's processes (Task Manage
 Nothing is sent anywhere: the server, the browsers and the numbers all stay on this PC.
 
 --root lets you measure another checkout (e.g. the code before a change) with the same script.
+
+--webview: A is Disnuts' own Windows window (WebView2, tools/perf/webview_host.py) instead of Chromium, placed
+off-screen (x=-2600) so it never covers anything. Playwright drives it over a local debugging port for the
+clicks only and disconnects before every measurement (an attached debugger keeps the page "visible").
+Focus is told to the page (as above); minimised is a real minimise; two more scenarios:
+  tray voice   A's window hidden to the tray (×), still in voice, still "watching"
+  tray idle    A left voice, window hidden to the tray: should be about 0
+A's numbers include the host Python process (the tray and window code) and every msedgewebview2 process.
 """
 from __future__ import annotations
 
@@ -144,7 +152,10 @@ def main():
     ap.add_argument("--settle", type=float, default=6)
     ap.add_argument("--headed", action="store_true", help="real windows (otherwise headless=new, still real window states)")
     ap.add_argument("--out", default="")
+    ap.add_argument("--webview", action="store_true", help="measure A in Disnuts' WebView2 window (Windows)")
     a = ap.parse_args()
+    if a.webview:
+        return main_webview(a)
     from playwright.sync_api import sync_playwright
 
     root = Path(a.root).resolve()
@@ -282,6 +293,187 @@ def main():
             srv.wait(5)
         except subprocess.TimeoutExpired:
             srv.kill()
+    if a.out:
+        Path(a.out).write_text(json.dumps(results, indent=2), encoding="utf-8")
+        log("saved " + a.out)
+
+
+def main_webview(a):
+    """A = the WebView2 window, B = headless Chromium (the other person, as in main())."""
+    from playwright.sync_api import sync_playwright
+
+    root = Path(a.root).resolve()
+    home = Path(tempfile.mkdtemp(prefix="disnuts-perf-"))
+    port, dbg = free_port(), free_port()
+    env = {**os.environ, "DISNUTS_HOME": str(home), "PYTHONIOENCODING": "utf-8",
+           "DISNUTS_WG_CONF": str(home / "no-network-here.conf"), "DISNUTS_LOCAL_DIR": str(home / "local")}
+    cmd = [a.python, str(root / "run_disnuts.py")]
+    srv = subprocess.Popen(cmd + ["serve", "--port", str(port), "--http"], env=env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    base = f"http://localhost:{port}"
+    for _ in range(150):
+        try:
+            urllib.request.urlopen(base + "/api/health", timeout=1); break
+        except Exception:
+            time.sleep(0.1)
+    results = {"root": root.name, "cores": os.cpu_count(), "seconds": a.seconds, "a": "webview2", "scenarios": {}}
+    henv = {**env, "DISNUTS_WEBVIEW_ARGS": f"--remote-debugging-port={dbg} --use-fake-device-for-media-stream "
+                                           "--autoplay-policy=no-user-gesture-required"}
+    host = subprocess.Popen([a.python, str(root / "tools" / "perf" / "webview_host.py"), base + "/", "--x", "-2600", "--y", "40"],
+                            env=henv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            encoding="utf-8")
+    replies = []
+    import threading
+    threading.Thread(target=lambda: [replies.append(l.rstrip()) for l in host.stdout], daemon=True).start()
+
+    def log(m):
+        print(f"[perf] {m}", flush=True)
+
+    def hostcmd(c, wait=0.8):
+        host.stdin.write(c + "\n"); host.stdin.flush(); time.sleep(wait)
+
+    def hostjs(expr):
+        n = len(replies)
+        hostcmd("js " + expr, 0.1)
+        for _ in range(50):
+            got = [r for r in replies[n:] if r.startswith("js ")]
+            if got:
+                return got[0][3:]
+            time.sleep(0.1)
+        return None
+
+    def invite():
+        out = subprocess.run(cmd + ["invite"], env=env, capture_output=True, text=True, encoding="utf-8").stdout
+        return re.search(r"Invite code: (\S+)", out).group(1)
+
+    def signup(pg, name):
+        pg.goto(base + "/") if not pg.evaluate("() => location.href").startswith(base) else None
+        pg.click("#gateTabs [data-tab=signup]")
+        f = pg.locator("#signupForm")
+        f.locator("[name=code]").fill(invite())
+        f.locator("[name=name]").fill(name)
+        f.locator("[name=password]").fill(PW)
+        f.locator("[name=password2]").fill(PW)
+        f.locator(".go").click()
+        pg.locator("#app").wait_for(state="visible", timeout=15000)
+
+    try:
+        with sync_playwright() as p:
+            def drive():
+                """Attach to A for some clicks; detach (close) before measuring."""
+                for _ in range(100):
+                    try:
+                        br = p.chromium.connect_over_cdp(f"http://127.0.0.1:{dbg}")
+                        break
+                    except Exception:
+                        time.sleep(0.3)
+                for _ in range(100):
+                    pages = [x for c in br.contexts for x in c.pages]
+                    try:
+                        if pages and pages[0].evaluate("() => location.href").startswith(base):
+                            return br, pages[0]
+                    except Exception:
+                        pass
+                    time.sleep(0.3)
+                raise RuntimeError("the WebView2 window didn't load")
+
+            before = set(processes())
+            bb = p.chromium.launch(headless=True, channel="chromium", args=[
+                "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+                "--autoplay-policy=no-user-gesture-required", "--window-size=1400,900"])
+            ps = processes()
+            rb = [pid for pid in set(ps) - before if ("chrom" in ps[pid][1] or "headless" in ps[pid][1])
+                  and "chrom" not in ps.get(ps[pid][0], (0, ""))[1] and "headless" not in ps.get(ps[pid][0], (0, ""))[1]]
+            cb = bb.new_context(permissions=["microphone", "camera"], viewport={"width": 1400, "height": 860})
+            pb = cb.new_page()
+            groups = {"A": host.pid, "B": rb, "server": srv.pid}
+            log(f"WebView2 window A (host {host.pid}), browser B {rb}, server {srv.pid}")
+
+            def run(name, note=""):
+                time.sleep(a.settle)
+                vis = hostjs("document.visibilityState")
+                r = sample(groups, a.seconds)
+                r["note"] = (note + " " if note else "") + f"(A visibilityState={vis})"
+                results["scenarios"][name] = r
+                log(f"{name:10s} A {r['A']['core_pct']:6.1f}% core ({r['A']['taskmgr_pct']:5.2f}% TM) {r['A']['mb']:5d} MB | "
+                    f"B {r['B']['core_pct']:6.1f}% core {r['B']['mb']:5d} MB | server {r['server']['core_pct']:5.1f}% core  {r['note']}")
+
+            br, pa = drive()
+            signup(pa, "alice")
+            br.close()
+            signup(pb, "bob")
+            hostjs("document.hasFocus = () => true, window.dispatchEvent(new Event('focus')), 1")
+            run("idle")
+
+            br, pa = drive()
+            pa.locator("[data-voice]").first.click()
+            pb.locator("[data-voice]").first.click()
+            for _ in range(100):
+                if pa.evaluate("() => window.__disnuts.connected") and pb.evaluate("() => window.__disnuts.connected"):
+                    break
+                time.sleep(0.2)
+            ok = pa.evaluate("() => window.__disnuts.connected")
+            br.close()
+            run("voice", "fake mics, both connected" if ok else "NOT connected")
+
+            pb.evaluate("""() => { navigator.mediaDevices.getDisplayMedia = () => navigator.mediaDevices.getUserMedia(
+                { video: { width: { exact: 1920 }, height: { exact: 1080 }, frameRate: 30 }, audio: false }).then(s => (window.__perfShare = s)); }""")
+            pb.click("#shareBtn")
+            time.sleep(0.5)
+            go = pb.locator("#sqGo")
+            if go.count() and go.is_visible():
+                go.click()
+            time.sleep(2)
+            br, pa = drive()
+            w = pa.locator("[data-watch]")
+            if w.count():
+                w.first.click()
+            time.sleep(1)
+            o = pa.locator("[data-open]")
+            if o.count():
+                o.first.click()
+            time.sleep(8)
+            vinfo = pa.evaluate("""() => { var v = document.querySelector('#screenTile video');
+                return v ? v.videoWidth + 'x' + v.videoHeight : 'no video'; }""")
+            br.close()
+            hostjs("document.hasFocus = () => true, window.dispatchEvent(new Event('focus')), 1")
+            run("watch", "A watching " + vinfo)
+
+            hostjs("document.hasFocus = () => false, window.dispatchEvent(new Event('blur')), 1")
+            run("unfocused", "A unfocused")
+
+            hostcmd("minimize", 1.5)
+            run("minimised", "real minimise")
+            hostcmd("restore", 1.5)
+
+            hostcmd("hide", 1.5)
+            run("tray voice", "hidden to the tray, in voice, watching")
+            hostcmd("show", 1.5)
+
+            hostjs("document.getElementById('leaveBtn').click(), 1")
+            time.sleep(1)
+            pb.evaluate("() => { var s = window.__perfShare; if (s) s.getTracks().forEach(t => t.stop()); }")
+            hostcmd("hide", 1.5)
+            run("tray idle", "left voice, hidden to the tray")
+            hostcmd("quit", 2)
+            bb.close()
+    finally:
+        if host.poll() is None:
+            try:
+                host.wait(15)
+            except subprocess.TimeoutExpired:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(host.pid)], capture_output=True)
+        srv.terminate()
+        try:
+            srv.wait(5)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+        import shutil
+        for _ in range(20):
+            shutil.rmtree(home, ignore_errors=True)
+            if not home.exists():
+                break
+            time.sleep(0.5)
     if a.out:
         Path(a.out).write_text(json.dumps(results, indent=2), encoding="utf-8")
         log("saved " + a.out)

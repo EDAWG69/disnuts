@@ -496,11 +496,40 @@ def _wait_up(url: str, how: str, wait_seconds: float, addr: str | None = None) -
     return "Your friend's Disnuts server isn't answering. Is their PC on? Try again in a minute."
 
 
-def connect(profile_path: str | None = None, no_browser: bool = False, wait_seconds: float = 90) -> int:
+def connect(profile_path: str | None = None, no_browser: bool = False, wait_seconds: float = 90,
+            force_browser: bool = False, tray: bool = False) -> int:
     profile = load_profile(profile_path)
     if not profile:
         raise SystemExit("This copy of Disnuts has no connection profile yet. Start it with no arguments "
                          "and paste the invite link you were sent (or run `disnuts use-code`).")
+    from .appwindow import BROWSER, WEBVIEW, choose_window
+    mode = BROWSER if no_browser else choose_window(force_browser)[0]
+    inst = None
+    if mode == WEBVIEW:
+        inst = claim_window()
+        if inst is None:
+            say("Disnuts is already open: bringing its window to the front.")
+            return 0
+    try:
+        return _connect(profile, profile_path, no_browser, wait_seconds, mode, inst, tray)
+    finally:
+        if inst:
+            inst.release()
+
+
+def claim_window():
+    """The single-instance lock for the WebView2 window: a SingleInstance, or None when another
+    Disnuts window already runs (it has been asked to come to the front)."""
+    from .appwindow import SingleInstance, instance_name
+    inst = SingleInstance(instance_name(local_dir()))
+    if inst.acquire():
+        return inst
+    inst.signal()
+    return None
+
+
+def _connect(profile: dict, profile_path: str | None, no_browser: bool, wait_seconds: float,
+             mode: str, inst, tray: bool) -> int:
     url = profile["server_url"]
     say(f"=== Disnuts: {profile.get('name', '')} ===")
     how = None
@@ -527,6 +556,23 @@ def connect(profile_path: str | None = None, no_browser: bool = False, wait_seco
         if how:
             input("Press Enter to disconnect...")
         return 0
+    from .appwindow import WEBVIEW, WindowSpec, launch_after
+    if mode == WEBVIEW:
+        from .webshell import ShellUnavailable, run_shell
+        spec = WindowSpec(url=app_url(profile), server_url=profile["server_url"], pin=profile.get("ca_spki"), start_hidden=tray)
+        say("Opening Disnuts. Quit it from its tray icon to disconnect.")
+        result = None
+        try:
+            result = run_shell(spec, instance=inst)
+        except ShellUnavailable as e:
+            say(f"The Disnuts window couldn't start ({e}); using Chrome or Edge instead.")
+        if result is not None:
+            if how == "service":
+                from . import tunsvc
+                tunsvc.request("down")
+            say("Disconnected.")
+            launch_after(result.after)       # e.g. a later self-update's installer
+            return 0
     browser = find_browser()
     if not browser:
         return fail("Disnuts needs Google Chrome or Microsoft Edge for its window.")

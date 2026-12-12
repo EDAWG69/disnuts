@@ -323,12 +323,37 @@ def cmd_hangout(args, page: str = "hangout"):
     print(f"Opening {'Disnuts' if page == 'app' else 'the hangout'} (the link works once, for 2 minutes):")
     print(f"  {url}")
     if not getattr(args, "no_browser", False):
-        open_app_window(url)
+        if page == "app":
+            from .appwindow import pin_from_pem
+            open_app_window(url, pin=pin_from_pem(c.get("ca")), tray=getattr(args, "tray", False),
+                            force_browser=getattr(args, "browser_mode", False))
+        else:
+            open_app_window(url, force_browser=True)
 
 
-def open_app_window(url: str):
-    """Open url in its own app window (no tabs/address bar) via Chrome or Edge; else the default browser."""
+def open_app_window(url: str, pin: str | None = None, tray: bool = False, force_browser: bool = False):
+    """Open url in Disnuts' own window: WebView2 on Windows (blocks until Quit), else Chrome or Edge in
+    app mode (no tabs/address bar), else the default browser."""
     import os, subprocess, webbrowser
+    from .appwindow import WEBVIEW, WindowSpec, choose_window, launch_after
+    if choose_window(force_browser)[0] == WEBVIEW:
+        from urllib.parse import urlsplit
+        from .connect import claim_window
+        from .webshell import ShellUnavailable, run_shell
+        inst = claim_window()
+        if inst is None:
+            print("Disnuts is already open: bringing its window to the front.")
+            return
+        u = urlsplit(url)
+        try:
+            result = run_shell(WindowSpec(url=url, server_url=f"{u.scheme}://{u.netloc}", pin=pin, start_hidden=tray),
+                               instance=inst)
+            launch_after(result.after)
+            return
+        except ShellUnavailable as e:
+            print(f"The Disnuts window couldn't start ({e}); using Chrome or Edge instead.")
+        finally:
+            inst.release()
     pf = [os.environ.get(k, "") for k in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
     candidates = [os.path.join(p, *rel) for p in pf if p for rel in (
         ("Google", "Chrome", "Application", "chrome.exe"),
@@ -372,7 +397,12 @@ def cmd_app(args):
         url = f"{'https' if cfg.tls else 'http'}://localhost:{cfg.port}/" + (f"#t={code}" if code else "")
         print(f"Opening {url.split('#')[0]}")
         if not getattr(args, "no_browser", False):
-            open_app_window(url)
+            pin = None
+            if cfg.tls and (cfg.tls_dir / "ca.crt").exists():
+                from .appwindow import pin_from_pem
+                pin = pin_from_pem((cfg.tls_dir / "ca.crt").read_bytes())
+            open_app_window(url, pin=pin, tray=getattr(args, "tray", False),
+                            force_browser=getattr(args, "browser_mode", False))
         return
     if c.get("token"):
         cmd_hangout(args, page="app")
@@ -660,7 +690,8 @@ def _confirm_switch(profile: dict) -> bool:
 
 def cmd_connect(args):
     from .connect import connect
-    raise SystemExit(connect(args.profile, args.no_browser))
+    raise SystemExit(connect(args.profile, args.no_browser, force_browser=getattr(args, "browser_mode", False),
+                             tray=getattr(args, "tray", False)))
 
 # ---- menu (double-click) ---------------------------------------------------------------
 def _ask_raw(prompt: str) -> str:
@@ -740,10 +771,20 @@ def _downloads():
 
 
 # ---- argparse ------------------------------------------------------------------------------
+def window_opts(s):
+    # SUPPRESS: given before the command (disnuts --browser app) or after it (disnuts app --browser)
+    s.add_argument("--browser", dest="browser_mode", action="store_true", default=argparse.SUPPRESS,
+                   help="Chrome/Edge app mode instead of Disnuts' own window (Windows)")
+    s.add_argument("--tray", action="store_true", default=argparse.SUPPRESS, help="start in the tray, no window")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="disnuts", description="Disnuts: private chat, voice and clip sharing for friends on a private VPN.")
     p.add_argument("--version", action="version", version=f"disnuts {__version__}")
     p.add_argument("--home", help="settings/data folder (default: %%APPDATA%%\\disnuts or ~/.local/share/disnuts)")
+    p.add_argument("--browser", dest="browser_mode", action="store_true",
+                   help="open Disnuts in Chrome/Edge app mode instead of its own window (Windows)")
+    p.add_argument("--tray", action="store_true", help="start in the tray with no window (Start with Windows uses this)")
     sub = p.add_subparsers(dest="cmd", metavar="command")
 
     s = sub.add_parser("serve", help="run the server (host)")
@@ -778,6 +819,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("app", help="open the Disnuts app in its own window")
     s.add_argument("--no-browser", action="store_true", help="just print the link")
+    window_opts(s)
     s.set_defaults(func=cmd_app)
 
     s = sub.add_parser("kick", help="remove a user (host)")
@@ -932,6 +974,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("connect", help="connect to the private network and open the app (friend's exe)")
     s.add_argument("--profile", help="profile .json (default: the one inside this exe)")
     s.add_argument("--no-browser", action="store_true")
+    window_opts(s)
     s.set_defaults(func=cmd_connect)
 
     s = sub.add_parser("tunnel-service", help="(Windows service, installed by DisnutsSetup) connects without admin prompts")
@@ -978,7 +1021,7 @@ def main(argv: list[str] | None = None):
             from .connect import connect
             from .firstrun import hide_console
             hide_console()
-            raise SystemExit(connect())
+            raise SystemExit(connect(force_browser=args.browser_mode, tray=args.tray))
         if os.name == "nt" and needs_invite_code():
             # The generic disnuts.exe, first start: the invite from the clipboard (the join page
             # copied it), else a small paste box. No console, no questions.
@@ -990,7 +1033,7 @@ def main(argv: list[str] | None = None):
                 return
             if ok:
                 from .connect import connect
-                raise SystemExit(connect())
+                raise SystemExit(connect(force_browser=args.browser_mode))
             if hidden:
                 return
             try:

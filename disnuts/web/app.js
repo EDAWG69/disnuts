@@ -433,11 +433,32 @@ setInterval(function () {
 }, 5000);
 window.addEventListener("online", function () { if (!sock && started) { clearTimeout(sockTimer); connect(); } if (inVoice && voiceState === "reconnecting") { clearTimeout(vRetryTimer); openVoiceSocket(); } });
 function onServerVersion(m) {
+  if (m.version && String(m.version) !== serverVersion) { serverVersion = String(m.version); shellReport(); }
   if (!m.web || !BOOT_WEB || BOOT_WEB.indexOf("__") === 0 || m.web === BOOT_WEB || m.web === newVersion) return;
   newVersion = m.web; dbg("new web version on the server: " + m.web);
   $("verBar").hidden = false;
 }
 $("verReload").addEventListener("click", function () { markRejoin(); location.reload(); });
+
+/* The Windows app window (WebView2, disnuts.exe) exposes window.pywebview.api: it shows mute and
+   updates in its tray menu and keeps the "Start with Windows" setting. In a browser none of this exists. */
+var serverVersion = null, shellApi = null, shellSent = "";
+function shellReport() {
+  if (!shellApi) return;
+  var s = JSON.stringify({ inVoice: inVoice, muted: inVoice && (!micOn || deaf), server: serverVersion || "" });
+  if (s === shellSent) return;   // only real changes cross over to the window
+  shellSent = s;
+  try { shellApi.report(JSON.parse(s)).catch(function () {}); } catch (_) {}
+}
+function shellUp() {
+  var a = window.pywebview && window.pywebview.api;
+  if (shellApi || !a || !a.report) return;
+  shellApi = a; shellReport();
+  if (!$("setScrim").hidden && setSec === "display") renderSettings();
+}
+window.addEventListener("pywebviewready", shellUp);
+setTimeout(shellUp, 0);
+window.DisnutsShell = { toggleMute: function () { if (inVoice) toggleMute(); } };   // the tray's Mute/Unmute
 $("verLater").addEventListener("click", function () { $("verBar").hidden = true; });
 
 /* ================================================================ CHANNELS + CHAT */
@@ -2278,7 +2299,7 @@ function startShare() {
     screenStream = st; screenStream.quality = q; screenStream.tag = shareTag();
     var v = st.getVideoTracks()[0];
     if (v) { v.contentHint = S.adv.contentHint; v.addEventListener("ended", function () { stopShare(); }); }
-    if (!st.getAudioTracks().length) toast("Sharing without sound. Tick 'Share audio' in the share dialog for game sound.");
+    if (!st.getAudioTracks().length) toast("Sharing without sound. Turn on system audio in the share dialog for game sound.");
     peers.forEach(function (rec) { if (rec.pc) addScreenTo(rec); });
     watchingId = "me";
     sfx("shareStart"); dbg("sharing " + qualityLabel());
@@ -2548,6 +2569,7 @@ function applyAudio() {
   sendState(); syncCtrls(); renderTiles(); renderRail();
 }
 function syncCtrls() {
+  shellReport();
   var noMic = inVoice && micState !== "ok", muted = !micOn || deaf || noMic;
   $("muteBtn").classList.toggle("on", muted); $("deafBtn").classList.toggle("on", deaf); $("shareBtn").classList.toggle("on", !!screenStream);
   $("muteBtn").classList.toggle("nomic", noMic);
@@ -2697,6 +2719,7 @@ function renderSettings() {
   if (setSec === "privacy" && ME.is_admin) api("GET", "/api/server-settings").then(function (j) { var t = $("phTog"); if (t) t.checked = j.settings.deleted_placeholder; }).catch(function () {});
   if (setSec === "advanced") { var el = $("dbgLog"); if (el) { el.textContent = LOG.join("\n"); el.scrollTop = el.scrollHeight; } }
   if (setSec === "perf") startUsage(); else stopUsage();
+  if (setSec === "display" && shellApi) shellApi.info().then(function (j) { var t = $("autoTog"); if (t) t.checked = !!j.autostart; }).catch(function () {});
 }
 
 /* Settings > Display. The look is kept on this PC (it decides how the window is built, before anything loads). */
@@ -2705,6 +2728,8 @@ function secDisplay() {
   var h = "<h2>Display</h2>";
   h += sRow("Look", '<div class="seg" id="lookSeg"><button data-look="hud"' + (classic ? "" : ' class="on"') + '>Disnuts HUD</button><button data-look="classic"' + (classic ? ' class="on"' : "") + ">Classic look</button></div>",
     "Classic look is the earlier Hot Lunch design. Switching reloads the window; voice rejoins by itself.");
+  if (shellApi) h += "<h3>Windows app</h3>" + sRow("Start with Windows", '<label class="tg"><input type="checkbox" id="autoTog"><span></span></label>',
+    "Opens Disnuts in the tray when you sign in to Windows. Close it with \u00d7 and it stays in the tray; Quit is in the tray menu.");
   return h;
 }
 $("setBody").addEventListener("click", function (e) {
@@ -3021,6 +3046,11 @@ $("setBody").addEventListener("change", function (e) {
   var iv = { ivMembers: ["members_can_invite", function () { return el.checked; }], ivApproval: ["invite_approval", function () { return el.checked; }],
     ivMax: ["max_invites", function () { return Math.round(+el.value); }], ivHours: ["invite_hours", function () { return Math.round(+el.value); }] }[el.id];
   if (iv) { var o = {}; o[iv[0]] = iv[1](); api("PUT", "/api/server-settings", o).then(function () { toast("Saved"); }).catch(function (er) { toast(er.message); loadPeopleList(); }); return; }
+  if (el.id === "autoTog" && shellApi) {
+    shellApi.set_autostart(el.checked).then(function (on) { el.checked = !!on; toast(on ? "Disnuts will start with Windows" : "Disnuts won't start with Windows"); })
+      .catch(function () { el.checked = !el.checked; toast("Couldn't change that setting"); });
+    return;
+  }
   if (el.id === "phTog") { api("PUT", "/api/server-settings", { deleted_placeholder: el.checked }).catch(function (er) { toast(er.message); el.checked = !el.checked; }); return; }
   if (el.dataset.s && el.type !== "range") {
     setS(el.dataset.s, coerce(el.dataset.s, el));

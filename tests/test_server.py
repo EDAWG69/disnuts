@@ -294,7 +294,7 @@ def test_app_command_keeps_https_login(tmp_path, monkeypatch):
     async def fake_api(method, path, c, **kw):
         return {"code": "ABC", "https_url": None}
     monkeypatch.setattr(client, "api", fake_api)
-    monkeypatch.setattr(cli, "open_app_window", opened.append)
+    monkeypatch.setattr(cli, "open_app_window", lambda url, **kw: opened.append(url))
     cli.cmd_app(SimpleNamespace(no_browser=False))
     assert opened == ["https://127.0.0.1:7790/#t=ABC"]
 
