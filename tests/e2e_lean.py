@@ -97,7 +97,7 @@ def main():
             wait_js(pa, "window.__disnuts.connected === 1", 20000); wait_js(pb, "window.__disnuts.connected === 1", 20000)
             pb.evaluate("""() => { navigator.mediaDevices.getDisplayMedia = () => navigator.mediaDevices.getUserMedia(
                 { video: { width: { exact: 1920 }, height: { exact: 1080 }, frameRate: 30 }, audio: false }); }""")
-            pb.click("#shareBtn")
+            pb.click("#shareBtn"); pb.click("#sqGo")   # the share step: Share with the remembered pick (1080p 30)
             wait_js(pa, "!!document.querySelector('#screenTile [data-open]')", 15000)
             wait_js(pb, "(" + SENDER_STATE + ")().some(s => s.active && s.fps === 5 && s.scale >= 4)", 15000)
             step("  A has a 5 fps, quarter-size preview")

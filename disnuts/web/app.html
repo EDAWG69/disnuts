@@ -121,13 +121,6 @@
         <span class="grow"></span>
         <button class="micpill" id="micPill" hidden title="Microphone problem: click for help">NO MIC</button>
         <span class="lbl" id="modeLbl" title="Input mode (change it in Settings)">VOICE ACTIVITY</span>
-        <label class="vctl" title="Screen share quality"><select id="quality">
-          <option value="720p30">720p 30</option>
-          <option value="1080p30" selected>1080p 30</option>
-          <option value="1080p60">1080p 60</option>
-          <option value="game">Game share</option>
-          <option value="custom" hidden>Custom</option>
-        </select></label>
         <span class="timer" id="vTimer">00:00</span>
         <span class="sctrls" id="sctrls">
           <button class="sc" data-proxy="muteBtn" title="Mute"></button>
@@ -201,6 +194,7 @@
       <div class="lbl">Settings</div>
       <button data-sec="profile">Profile</button>
       <button data-sec="voice" class="on">Voice &amp; Audio</button>
+      <button data-sec="share">Screen share</button>
       <button data-sec="sounds">Sounds</button>
       <button data-sec="keys">Keybinds</button>
       <button data-sec="account">Account</button>
@@ -218,6 +212,7 @@
   </div>
 </div>
 <div class="pmenu" id="pmenu" hidden></div>
+<div class="sqpop" id="sqPop" role="dialog" aria-label="Share screen" hidden></div>
 <input type="file" id="importIn" accept="application/json,.json" hidden>
 <div class="drop-hint" id="dropHint" hidden><div>DROP TO UPLOAD</div></div>
 <div class="toast" id="toast"></div>

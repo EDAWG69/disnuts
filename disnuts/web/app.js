@@ -1359,7 +1359,7 @@ function loadSettings() {
   }).catch(function (e) { dbg("settings: using the local copy (" + e.message + ")"); });
 }
 function applySettings() {
-  renderShortcuts(); syncQualitySelect(); applyAllPeerAudio(); applySfxSink();
+  renderShortcuts(); syncSharePick(); applyAllPeerAudio(); applySfxSink();
   $("modeLbl").textContent = S.inputMode === "ptt" ? "PUSH TO TALK · " + comboLabel(S.keybinds.ptt) : "VOICE ACTIVITY";
   if ($("setScrim") && !$("setScrim").hidden) renderSettings();
 }
@@ -1373,7 +1373,7 @@ function onSettingChanged(path) {
     if (micTest) { stopMicTest(); startMicTest(); }
   }
   if (path === "outputDevice" || path === "outVolume" || path === "master" || path.indexOf("volumes") === 0 || path.indexOf("mutes") === 0) { applyAllPeerAudio(); applySfxSink(); if (micTest) micTest.el.volume = Math.min(1, S.outVolume); }
-  if (path.indexOf("adv.share") === 0) syncQualitySelect();
+  if (path.indexOf("adv.share") === 0 || path === "adv.contentHint") syncSharePick();
   if (path === "adv.opusBitrate") peers.forEach(tuneSenders);
   if (path === "adv.statsOverlay" || path === "perf.autoOpen" || path === "perf.keepPlaying") renderTiles();
   if (path === "perf.history") trimHistory(cur);
@@ -1632,13 +1632,13 @@ window.addEventListener("blur", onBackgroundChange);
    What we send is always the same track: the output of a small Web Audio graph
    (mic -> gate -> destination). A mic that arrives late, a device switch or push-to-talk only
    change the graph, never the call, so a late permission grant is used instead of thrown away. */
-var QUALITY = {
-  "720p30":  { res: "720",  fps: 30, bitrate: 4000 },
-  "1080p30": { res: "1080", fps: 30, bitrate: 8000 },
-  "1080p60": { res: "1080", fps: 60, bitrate: 12000 },
+var QUALITY = {   // the share step and Settings > Screen share pick one of these; the pick is remembered in S.adv
+  "720p30":  { res: "720",  fps: 30, bitrate: 4000, name: "720p 30", note: "Lighter on the connection" },
+  "1080p30": { res: "1080", fps: 30, bitrate: 8000, name: "1080p 30", note: "Sharp, for most things" },
+  "1080p60": { res: "1080", fps: 60, bitrate: 12000, name: "1080p 60", note: "Smooth motion, more bandwidth" },
   // Game share: 1080p30, "motion" hint (keeps the frame rate, drops sharpness first), a lower ceiling the
   // connection adapts under, encoded on the graphics card (H.264) when it can.
-  "game":    { res: "1080", fps: 30, bitrate: 6000, hint: "motion" }
+  "game":    { res: "1080", fps: 30, bitrate: 6000, hint: "motion", name: "Game share", note: "Keeps the frame rate, uses the graphics card" }
 };
 var RES = { "720": [1280, 720], "1080": [1920, 1080], "1440": [2560, 1440], "native": null };
 var inVoice = false, vws = null, vsession = null, myId = null, voiceState = "idle";
@@ -1773,7 +1773,7 @@ function leaveVoice(quiet) {
   inVoice = false;
   clearTimeout(vRetryTimer); clearTimeout(micAskT);
   var s = vws; vws = null; if (s && s.readyState <= 1) s.close();
-  stopShare(true);
+  stopShare(true); closeShareStep();
   Array.from(peers.keys()).forEach(dropPeer);
   stopMic(); micReq++; stopGate();
   if (gateGain) { gateGain.gain.value = 0; gateOpen = false; }
@@ -2119,21 +2119,81 @@ function shareQuality() {
   return { w: r ? r[0] : null, h: r ? r[1] : null, fps: a.shareFps, bitrate: a.shareBitrate * 1000 };
 }
 function qualityLabel() { var a = S.adv; return (a.shareRes === "native" ? "native" : a.shareRes + "p") + " " + a.shareFps; }
-function syncQualitySelect() {
-  var a = S.adv, sel = $("quality"), match = "custom";
-  Object.keys(QUALITY).forEach(function (k) { var q = QUALITY[k]; if (q.res === a.shareRes && q.fps === a.shareFps && q.bitrate === a.shareBitrate && (!q.hint || q.hint === a.contentHint)) match = k; });
-  sel.querySelector("[value=custom]").hidden = match !== "custom";
-  sel.value = match;
+function qualityPreset() {   // which preset the saved settings match, or "custom" (tuned by hand in Settings)
+  var a = S.adv, match = "custom";
+  Object.keys(QUALITY).forEach(function (k) { var q = QUALITY[k]; if (match === "custom" && q.res === a.shareRes && q.fps === a.shareFps && q.bitrate === a.shareBitrate && (!q.hint || q.hint === a.contentHint)) match = k; });
+  return match;
 }
-$("quality").addEventListener("change", function () {
-  var q = QUALITY[this.value]; if (!q) return;
+function pickQuality(k) {   // remember a preset: it is the default for the next share too
+  var q = QUALITY[k]; if (!q) return;
   S.adv.shareRes = q.res; S.adv.shareFps = q.fps; S.adv.shareBitrate = q.bitrate;
   if (q.hint) S.adv.contentHint = q.hint;
-  saveSettings(); syncQualitySelect();
+  saveSettings(); onSettingChanged("adv.shareRes");
+}
+function shareTag() {   // the short label on your own tiles while you share
+  if (screenStream && screenStream.tag) return screenStream.tag;
+  var k = qualityPreset(); return k === "game" ? "GAME " + qualityLabel() : qualityLabel();
+}
+function syncSharePick() {   // the saved quality changed: refresh what shows it (Settings > Screen share, an open share step)
+  var k = qualityPreset();
+  document.querySelectorAll("[data-sqp]").forEach(function (b) { b.classList.toggle("on", b.dataset.sqp === k); b.setAttribute("aria-checked", b.dataset.sqp === k); });
+  var c = $("sqpCustom"); if (c) c.hidden = k !== "custom";
+}
+/* the share step: a small pop-up at the Share button. The last pick is already selected, so Share is one more click (or Enter). */
+var sqAnchor = null;
+function sqRows() {
+  var k = qualityPreset(), h = "";
+  Object.keys(QUALITY).forEach(function (id) {
+    var q = QUALITY[id];
+    h += '<button class="sq-r' + (id === k ? " on" : "") + '" role="radio" aria-checked="' + (id === k) + '" data-sqp="' + id + '"><span class="sq-n">' + esc(q.name) + '</span><span class="sq-d">' + esc(q.note) + "</span></button>";
+  });
+  return h + '<div class="sq-c" id="sqpCustom"' + (k === "custom" ? "" : " hidden") + '>Custom from Settings: ' + esc(qualityLabel()) + "</div>";
+}
+function openShareStep(anchor) {
+  var p = $("sqPop");
+  p.innerHTML = '<div class="sq-h">Share screen</div><div class="sq-l" role="radiogroup" aria-label="Quality">' + sqRows() + "</div>" +
+    '<div class="sq-f"><button class="sq-set" data-sqset title="Settings > Screen share">Settings</button><button class="btn accent sq-go" id="sqGo">Share</button></div>';
+  p.hidden = false; sqAnchor = anchor;
+  placeShareStep();
+  $("sqGo").focus();
+}
+function placeShareStep() {
+  var p = $("sqPop"); if (p.hidden) return;
+  var a = sqAnchor && sqAnchor.getBoundingClientRect(), w = p.offsetWidth, h = p.offsetHeight;
+  if (!a || !a.width) { p.style.left = Math.max(8, (innerWidth - w) / 2) + "px"; p.style.top = Math.max(8, (innerHeight - h) / 2) + "px"; p.className = "sqpop"; return; }
+  var below = a.top - h - 10 < 8, cx = a.left + a.width / 2;
+  var left = Math.max(8, Math.min(innerWidth - w - 8, cx - w / 2));
+  p.className = "sqpop " + (below ? "down" : "up");
+  p.style.left = left + "px"; p.style.top = (below ? a.bottom + 10 : a.top - h - 10) + "px";
+  p.style.setProperty("--cx", Math.round(Math.max(12, Math.min(w - 12, cx - left))) + "px");
+}
+function closeShareStep() { $("sqPop").hidden = true; sqAnchor = null; }
+$("sqPop").addEventListener("click", function (e) {
+  var r = e.target.closest("[data-sqp]");
+  if (r) { pickQuality(r.dataset.sqp); $("sqGo").focus(); return; }
+  if (e.target.closest("[data-sqset]")) { closeShareStep(); openSettings("share"); return; }
+  if (e.target.closest("#sqGo")) { closeShareStep(); startShare(); }
 });
-function share() {
+$("sqPop").addEventListener("keydown", function (e) {
+  if (e.key === "Escape") { e.stopPropagation(); closeShareStep(); return; }
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  var ks = Object.keys(QUALITY), i = ks.indexOf(qualityPreset()), n = e.key === "ArrowDown" ? i + 1 : i - 1;
+  if (i < 0) n = 0;
+  e.preventDefault(); pickQuality(ks[(n + ks.length) % ks.length]);
+});
+document.addEventListener("pointerdown", function (e) {
+  if ($("sqPop").hidden || e.target.closest("#sqPop") || (sqAnchor && sqAnchor.contains(e.target))) return;
+  closeShareStep();
+}, true);
+window.addEventListener("resize", placeShareStep);
+function share(anchor) {   // the Share buttons open the step; the keybind starts straight away with the remembered pick
   if (screenStream) { stopShare(); return; }
+  if (!$("sqPop").hidden) { closeShareStep(); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { toast("This browser can't share its screen (phones can watch, not share)"); return; }
+  if (anchor) openShareStep(anchor); else startShare();
+}
+function startShare() {
+  if (screenStream || !inVoice) return;
   var q = shareQuality(), video = { frameRate: { ideal: q.fps, max: q.fps } };
   if (q.w) { video.width = { ideal: q.w, max: q.w }; video.height = { ideal: q.h, max: q.h }; }
   navigator.mediaDevices.getDisplayMedia({
@@ -2143,12 +2203,12 @@ function share() {
     restrictOwnAudio: true   // don't send the call's own voices back out with the shared sound (echo)
   }).then(function (st) {
     if (!inVoice) { stopTracks(st); return; }
-    screenStream = st; screenStream.quality = q;
+    screenStream = st; screenStream.quality = q; screenStream.tag = shareTag();
     var v = st.getVideoTracks()[0];
     if (v) { v.contentHint = S.adv.contentHint; v.addEventListener("ended", function () { stopShare(); }); }
     if (!st.getAudioTracks().length) toast("Sharing without sound. Tick 'Share audio' in the share dialog for game sound.");
     peers.forEach(function (rec) { if (rec.pc) addScreenTo(rec); });
-    $("quality").disabled = true; watchingId = "me";
+    watchingId = "me";
     sfx("shareStart"); dbg("sharing " + qualityLabel());
     sendState(); syncCtrls(); renderTiles();
   }).catch(function (e) { if (e.name !== "NotAllowedError") toast("Screen share failed: " + e.message); });
@@ -2205,7 +2265,7 @@ function stopShare(quiet) {
   if (!screenStream) return;
   stopTracks(screenStream);
   peers.forEach(function (rec) { rec.screenSenders.forEach(function (tr) { try { rec.pc.removeTrack(tr.sender); } catch (_) {} }); rec.screenSenders = []; });
-  screenStream = null; $("quality").disabled = false;   // the senders are gone, so the encoder stops now
+  screenStream = null;   // the senders are gone, so the encoder stops now
   peers.forEach(function (rec) { rec.screenWant = null; });
   if (watchingId === "me") watchingId = null;
   if (!quiet) { sendState(); sfx("shareStop"); }
@@ -2252,7 +2312,7 @@ function renderTiles() {
   if (watchingId && watchingId !== "me" && !(peers.get(watchingId) && peers.get(watchingId).info.sharing)) watchingId = null;
   if (!watchingId) peers.forEach(function (rec) { if (!watchingId && !streamClosed[rec.id] && screenOf(rec)) watchingId = rec.id; });
   var stream = null, who = "";
-  if (watchingId === "me" && screenStream) { stream = screenStream; who = "You're sharing · " + qualityLabel(); }
+  if (watchingId === "me" && screenStream) { stream = screenStream; who = "You're sharing"; }
   else if (watchingId && peers.get(watchingId)) {
     var r = peers.get(watchingId); stream = screenOf(r);
     who = r.info.name + (stream ? " is sharing" : " (waiting for video)");
@@ -2260,7 +2320,7 @@ function renderTiles() {
   var h = "", myMic = micOn && !deaf && micState === "ok";
   var peerStream = watchingId && watchingId !== "me", opened = peerStream && (streamOpen[watchingId] || S.perf.autoOpen);
   var paused = bgNow && !streamKeepsPlaying();
-  if (watchingId) h += '<div class="tile screen' + (paused ? " still" : "") + '" id="screenTile" title="Double-click for fullscreen"><span class="cap"><span class="live">LIVE</span>' + esc(who) +
+  if (watchingId) h += '<div class="tile screen' + (paused ? " still" : "") + '" id="screenTile" title="Double-click for fullscreen"><span class="cap"><span class="live">LIVE</span>' + esc(who) + (watchingId === "me" && screenStream ? '<span class="qtag">' + esc(shareTag()) + "</span>" : "") +
     (peerStream && !opened ? " · preview" : "") + "</span>" +
     '<span class="sbtns">' + (peerStream && !opened ? '<button class="watch" data-open="' + esc(watchingId) + '">WATCH STREAM</button>' : "") +
     (peerStream ? '<button class="watch' + (streamPinned[watchingId] ? " on" : "") + '" data-pin="' + esc(watchingId) + '" title="Keep playing while Disnuts is in the background">' + (streamPinned[watchingId] ? "PINNED" : "PIN") + "</button>" : "") +
@@ -2277,6 +2337,7 @@ function renderTiles() {
     var lm = u.rec && S.mutes[nameKey(u.name)];
     h += '<div class="tile" data-tile="' + esc(u.id) + '">' + avHTML(u.name, "big", ' data-talk="' + esc(u.id) + '"') +
       '<span class="cap' + (u.mic ? "" : " muted") + '">' + esc(u.name) + (u.self ? " (you)" : "") + esc(st) + (lm ? " · muted by you" : "") + flags + "</span>" +
+      (u.self && u.sharing ? '<span class="qtag own" title="Your share quality">' + esc(shareTag()) + "</span>" : "") +
       (u.sharing && watchingId !== u.id ? '<button class="watch" data-watch="' + esc(u.id) + '">' + (u.self ? "PREVIEW" : "WATCH") + "</button>" : "") +
       (S.adv.statsOverlay && u.rec ? '<span class="stats" data-stats="' + esc(u.id) + '">' + esc(statsText(u.rec)) + "</span>" : "") +
       (u.rec ? '<input class="vol" type="range" min="0" max="1" step="0.05" value="' + volOf(u.name) + '" data-vol="' + esc(u.id) + '" title="Volume for ' + esc(u.name) + ' (only for you)">' : "") + "</div>";
@@ -2424,7 +2485,7 @@ function syncCtrls() {
   $("muteBtn").title = noMic ? "No microphone: click to ask again" : muted ? "Unmute" : "Mute";
   $("deafBtn").lastElementChild.textContent = deaf ? "Undeafen" : "Deafen";
   $("shareBtn").lastElementChild.textContent = screenStream ? "Stop" : "Share";
-  $("dockSub").textContent = vname(vroom) + " · " + (screenStream ? "streaming " + qualityLabel() : S.inputMode === "ptt" ? "push to talk" : "voice");
+  $("dockSub").textContent = vname(vroom) + " · " + (screenStream ? "streaming " + shareTag() : S.inputMode === "ptt" ? "push to talk" : "voice");
   document.querySelectorAll("#sctrls .sc").forEach(function (b) {
     var src = $(b.dataset.proxy);
     b.innerHTML = src.querySelector(".ic").innerHTML;
@@ -2434,9 +2495,12 @@ function syncCtrls() {
 }
 $("muteBtn").addEventListener("click", toggleMute);
 $("deafBtn").addEventListener("click", toggleDeaf);
-$("shareBtn").addEventListener("click", share);
+$("shareBtn").addEventListener("click", function () { share(this); });
 $("leaveBtn").addEventListener("click", function () { leaveVoice(false); });
-$("sctrls").addEventListener("click", function (e) { var b = e.target.closest("[data-proxy]"); if (b) $(b.dataset.proxy).click(); });
+$("sctrls").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-proxy]"); if (!b) return;
+  if (b.dataset.proxy === "shareBtn") share(b); else $(b.dataset.proxy).click();
+});
 window.addEventListener("beforeunload", function () { if (vws) { var s = vws; vws = null; s.close(); } });
 
 /* speaking rings (all local; nothing is recorded or sent). Foreground only: nobody sees them in the background. */
@@ -2551,7 +2615,7 @@ function renderSettings() {
   document.querySelectorAll("#setNav [data-sec]").forEach(function (b) { b.classList.toggle("on", b.dataset.sec === setSec); });
   $("setNav").querySelector("[data-sec=host]").hidden = !(ME && ME.is_admin);
   if (setSec === "host" && !(ME && ME.is_admin)) setSec = "voice";
-  var h = { profile: secProfile, voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, privacy: secPrivacy, display: secDisplay, perf: secPerf, advanced: secAdvanced, host: secHost }[setSec]();
+  var h = { profile: secProfile, voice: secVoice, share: secShare, sounds: secSounds, keys: secKeys, account: secAccount, privacy: secPrivacy, display: secDisplay, perf: secPerf, advanced: secAdvanced, host: secHost }[setSec]();
   var body = $("setBody"), top = body.scrollTop;
   body.innerHTML = h; body.scrollTop = top;
   if (setSec === "account") loadSessions();
@@ -2813,7 +2877,8 @@ function loadSessions() {
   }).catch(function (e) { var el = $("sessList"); if (el) el.innerHTML = '<div class="urow"><span class="s">' + esc(e.message) + "</span></div>"; });
 }
 
-function secAdvanced() {
+/* Settings > Screen share: the default quality (the same pick the share step remembers), then fine tuning */
+function secShare() {
   var codecs = [["auto", "Auto"]];
   try {
     var seen = {};
@@ -2821,6 +2886,25 @@ function secAdvanced() {
       var n = c.mimeType.split("/")[1]; if (/^(VP8|VP9|H264|AV1)$/i.test(n) && !seen[n.toUpperCase()]) { seen[n.toUpperCase()] = 1; codecs.push([n, n]); }
     });
   } catch (_) {}
+  function r(label, path, control) { return sRow(label, control, HELP[path], path); }
+  var k = qualityPreset(), h = "<h2>Screen share</h2>";
+  h += sRow("Default quality", '<div class="seg" role="radiogroup" aria-label="Default quality">' + Object.keys(QUALITY).map(function (id) {
+    return '<button data-sqp="' + id + '" role="radio" aria-checked="' + (id === k) + '"' + (id === k ? ' class="on"' : "") + ">" + esc(QUALITY[id].name) + "</button>";
+  }).join("") + "</div>",
+    "Picked when you press Share. Choosing another one in the share step changes this too." + '<span class="sq-c" id="sqpCustom"' + (k === "custom" ? "" : " hidden") + "> Now: custom, from the settings below.</span>");
+  h += "<h3>Fine tuning</h3>";
+  h += r("Max resolution", "adv.shareRes", cSel("adv.shareRes", [["720", "720p"], ["1080", "1080p"], ["1440", "1440p"], ["native", "Native (no limit)"]]));
+  h += r("Max frame rate", "adv.shareFps", cSel("adv.shareFps", [[5, "5 fps"], [15, "15 fps"], [30, "30 fps"], [60, "60 fps"]]));
+  h += r("Bitrate cap", "adv.shareBitrate", cRng("adv.shareBitrate", 1000, 20000, 500));
+  h += r("Preferred codec", "adv.codec", cSel("adv.codec", codecs));
+  h += r("Content type", "adv.contentHint", cSel("adv.contentHint", [["motion", "Motion (games, video)"], ["detail", "Detail (documents)"], ["text", "Text (code)"]]));
+  return h;
+}
+$("setBody").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-sqp]"); if (!b) return;
+  pickQuality(b.dataset.sqp); renderSettings();
+});
+function secAdvanced() {
   function r(label, path, control) { return sRow(label, control, HELP[path], path); }
   var h = '<h2>Advanced</h2><p class="snote">Deep settings. Every one has a reset button; the defaults are good for a group on a VPN.</p>';
   h += "<h3>Audio</h3>";
@@ -2832,12 +2916,6 @@ function secAdvanced() {
   h += r("Voice hold time", "adv.vadHold", cRng("adv.vadHold", 100, 1500, 50));
   h += r("Voice release", "adv.vadRelease", cRng("adv.vadRelease", 20, 600, 20));
   h += '<p class="snote">"Lower other apps\' volume while someone talks" isn\'t possible from a browser window.</p>';
-  h += "<h3>Screen share</h3>";
-  h += r("Max resolution", "adv.shareRes", cSel("adv.shareRes", [["720", "720p"], ["1080", "1080p"], ["1440", "1440p"], ["native", "Native (no limit)"]]));
-  h += r("Max frame rate", "adv.shareFps", cSel("adv.shareFps", [[5, "5 fps"], [15, "15 fps"], [30, "30 fps"], [60, "60 fps"]]));
-  h += r("Bitrate cap", "adv.shareBitrate", cRng("adv.shareBitrate", 1000, 20000, 500));
-  h += r("Preferred codec", "adv.codec", cSel("adv.codec", codecs));
-  h += r("Content type", "adv.contentHint", cSel("adv.contentHint", [["motion", "Motion (games, video)"], ["detail", "Detail (documents)"], ["text", "Text (code)"]]));
   h += "<h3>Network</h3>";
   h += r("Addresses to offer", "adv.iceFilter", cSel("adv.iceFilter", [["all", "All (default)"], ["vpn", "VPN only (server's network)"]]));
   h += r("Connection stats overlay", "adv.statsOverlay", cChk("adv.statsOverlay"));
@@ -3028,7 +3106,7 @@ function updateReadout() {
   $("roPing").textContent = rtt == null ? "-" : rtt; $("roPing2").textContent = rtt == null ? "-" : rtt;
   $("roOnline").textContent = online.length + " / " + members.length;
   $("roVoice").textContent = !inVoice ? (voiceRoster.length ? voiceRoster.length + " in voice" : "idle") :
-    (screenStream ? "you're live · " + qualityLabel() : "in call · " + (peers.size + 1));
+    (screenStream ? "you're live · " + shareTag() : "in call · " + (peers.size + 1));
   $("clipCount").textContent = clipsTotal.n + " · " + fmtSize(clipsTotal.bytes);
 }
 
@@ -3180,7 +3258,7 @@ function closeNav() { $("app").classList.remove("nav"); }
 $("menuBtn").addEventListener("click", function () { $("app").classList.toggle("nav"); });
 $("navScrim").addEventListener("click", closeNav);
 document.addEventListener("keydown", function (e) {
-  if (e.key === "Escape" && !capturing && !e.shiftKey) { closeDlg(); closeNav(); $("acctMenu").hidden = true; $("pmenu").hidden = true; }
+  if (e.key === "Escape" && !capturing && !e.shiftKey) { closeDlg(); closeNav(); $("acctMenu").hidden = true; $("pmenu").hidden = true; closeShareStep(); }
 });
 
 /* ================================================================ THEME: Hot Lunch (the only one for now) */
@@ -3407,6 +3485,7 @@ window.__disnuts = {
   get sinks() { var o = []; peers.forEach(function (r) { r.audioEls.forEach(function (el) { o.push(el.sinkId || ""); }); }); return o; },
   get volumes() { var o = []; peers.forEach(function (r) { r.audioEls.forEach(function (el) { o.push(el.volume); }); }); return o; },
   // read by kit/hud.js (the HUD look's mic meter and voice card)
+  get sharing() { return screenStream ? { fps: screenStream.quality.fps, w: screenStream.quality.w, bitrate: screenStream.quality.bitrate, tag: screenStream.tag } : null; },
   get micOn() { return micOn; }, get deaf() { return deaf; }, get micLevel() { return lastLevel; }, get background() { return bgNow; },
   fgEvery: fgEvery
 };

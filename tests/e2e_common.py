@@ -56,7 +56,8 @@ def launch(p, args=()):
     """Chromium in the new headless mode (the full browser, no window)."""
     import os
     channel = os.environ.get("E2E_CHANNEL", "chromium") or None    # E2E_CHANNEL= : the old headless shell
-    browser = p.chromium.launch(headless=True, channel=channel, args=list(args))
+    gpu = ["--headless=new", "--use-angle=d3d11", "--ignore-gpu-blocklist", "--enable-gpu"] if os.name == "nt" else []
+    browser = p.chromium.launch(headless=True, channel=channel, args=gpu + list(args))
     # The full browser asks for /favicon.ico (the server has none); answer it so the scripts'
     # "no failed requests" checks only see the app's own requests.
     make = browser.new_context

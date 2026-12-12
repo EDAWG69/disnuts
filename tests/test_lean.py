@@ -80,7 +80,9 @@ def test_lean_defaults():
     assert 'shareRes: "1080", shareFps: 30' in d                                   # capped at 1080p30
     assert "perf: { autoOpen: false, keepPlaying: false, history: 300 }" in d
     assert '"game":' in APP_JS and 'hint: "motion"' in APP_JS                      # Game share preset
-    assert '<option value="game">Game share</option>' in APP_HTML
+    assert 'name: "Game share"' in APP_JS                                          # offered in the share step
+    assert 'id="quality"' not in APP_HTML and 'id="sqPop"' in APP_HTML               # picked when sharing, not in the voice bar
+    assert 'data-sec="share"' in APP_HTML and "function secShare" in APP_JS           # default in Settings > Screen share
     assert 'data-sec="perf"' in APP_HTML and "function secPerf" in APP_JS
     # the browser's own (cheap) noise suppression / AGC, no heavy WASM filter
     assert "noiseSuppression: true" in APP_JS and "autoGainControl: true" in APP_JS

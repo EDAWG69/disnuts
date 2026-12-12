@@ -233,8 +233,22 @@ def main():
             expect(pa.locator("#chs .vusers .vu")).to_have_count(2, timeout=10000)
             pa.click("#muteBtn"); expect(pb.locator("[data-tile] .cap.muted")).to_have_count(1, timeout=5000)
             pa.click("#muteBtn")
-            step("screen share")
+            step("screen share: no quality picker in the voice bar; Share opens the share step")
+            assert pa.locator("#stage .bar select").count() == 0
             pa.click("#shareBtn")
+            expect(pa.locator("#sqPop")).to_be_visible()
+            expect(pa.locator("#sqPop [data-sqp]")).to_have_count(4)
+            expect(pa.locator("#sqPop [data-sqp='1080p30']")).to_have_class(re.compile(r"\bon\b"))   # the default
+            assert pa.evaluate("document.activeElement.id") == "sqGo"                                  # Enter shares
+            pa.click("#sqPop [data-sqp='1080p60']")
+            expect(pa.locator("#sqPop [data-sqp='1080p60']")).to_have_class(re.compile(r"\bon\b"))
+            pa.screenshot(path=str(shots / "02a-share-step.png"))
+            pa.click("#sqGo")
+            expect(pa.locator("#sqPop")).to_be_hidden()
+            wait_js(pa, "window.__disnuts.sharing && window.__disnuts.sharing.fps === 60 && window.__disnuts.sharing.w === 1920", 15000)
+            assert pa.evaluate("window.__disnuts.settings.adv.shareFps") == 60
+            expect(pa.locator("[data-tile=me] .qtag")).to_have_text("1080p 60")
+            step("  shared at 1080p 60, tagged on my own tile")
             try:
                 wait_js(pb, "document.querySelector('#screenTile video') && document.querySelector('#screenTile video').videoWidth > 0", 15000)
                 step("  B is watching A's screen")
@@ -262,6 +276,23 @@ def main():
                 step(f"  screen share video not seen in headless Chromium ({e.__class__.__name__}); voice still verified")
             pa.screenshot(path=str(shots / "02-voice.png")); pb.screenshot(path=str(shots / "03-voice-viewer.png"))
             pa.click("#shareBtn")   # stop sharing
+            wait_js(pa, "!window.__disnuts.sharing", 5000)
+            step("  the pick is remembered: the next share step starts on 1080p 60")
+            pa.click("#shareBtn")
+            expect(pa.locator("#sqPop [data-sqp='1080p60']")).to_have_class(re.compile(r"\bon\b"))
+            pa.keyboard.press("Escape"); expect(pa.locator("#sqPop")).to_be_hidden()
+            assert not pa.evaluate("!!window.__disnuts.sharing")
+            step("  Settings > Screen share holds the same default")
+            pa.click("#gearBtn"); pa.click("#setNav [data-sec=share]")
+            expect(pa.locator("#setBody [data-sqp='1080p60']")).to_have_class(re.compile(r"\bon\b"))
+            expect(pa.locator("#setBody select[data-s='adv.shareRes']")).to_have_value("1080")
+            pa.screenshot(path=str(shots / "40b-settings-share.png"))
+            pa.click("#setBody [data-sqp='1080p30']")
+            wait_js(pa, "window.__disnuts.settings.adv.shareFps === 30", 5000)
+            pa.select_option("#setBody select[data-s='adv.shareFps']", "15")
+            expect(pa.locator("#setBody [data-sqp].on")).to_have_count(0)                # hand-tuned = custom
+            pa.click("#setBody [data-sqp='1080p30']")
+            pa.click("#setNav [data-sec=voice]"); pa.keyboard.press("Escape"); expect(pa.locator("#setScrim")).to_be_hidden()
 
             step("settings: devices, saved per user on the server")
             pa.click("#gearBtn")

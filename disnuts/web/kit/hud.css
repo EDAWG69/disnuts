@@ -469,3 +469,14 @@
 [data-theme="hud"] #srvName { font-size: 15px; letter-spacing: .05em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 [data-theme="hud"] #profForm, [data-theme="hud"] #spwForm { max-width: 560px; }
 [data-theme="hud"] .tiles.sharing { background: #0e0904; }
+
+/* share step (pop-up at the Share button) and the quality tag on your own tiles */
+[data-theme="hud"] .sqpop { background: var(--panel); border-color: var(--edge); box-shadow: 4px 4px 0 #000, 0 10px 30px rgba(0, 0, 0, .7); }
+[data-theme="hud"] .sqpop::after { background: var(--panel); border-color: var(--edge); }
+[data-theme="hud"] .sq-h { color: var(--accent); border-bottom-color: #2a1d0b; }
+[data-theme="hud"] .sq-r:hover, [data-theme="hud"] .sq-r:focus-visible { background: #2a1d0b; }
+[data-theme="hud"] .sq-f { border-top-color: #2a1d0b; }
+[data-theme="hud"] .sq-go { background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent); box-shadow: var(--shadow); font: 13px/1 var(--mono); letter-spacing: .06em; }
+[data-theme="hud"] .sq-go:hover { background: #ffc766; }
+[data-theme="hud"] .sq-set:hover { color: var(--accent); }
+[data-theme="hud"] .qtag { background: var(--panel); color: var(--accent); border-color: var(--accent-dim); }
