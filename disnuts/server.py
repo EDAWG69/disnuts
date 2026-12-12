@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from aiohttp import WSMsgType, web
 
-from . import __version__, auth, hangout, hostadmin
+from . import __version__, auth, hangout, hostadmin, messages
 from .config import ServerConfig
 from .db import DB, normalize_channel
 
@@ -159,7 +159,8 @@ async def post_message(request):
     try:
         body = await request.json()
         ch = normalize_channel(body.get("channel"))
-        msg = request.app[DB_KEY].add_message(ch, request[USER_KEY]["name"], str(body.get("text", "")))
+        msg = request.app[DB_KEY].add_message(ch, request[USER_KEY]["name"], str(body.get("text", "")),
+                                              reply_to=body.get("reply_to"))
     except ValueError as e:
         return err(str(e))
     await broadcast(request.app, msg)
@@ -271,7 +272,7 @@ async def ws_handler(request):
                     await ws.send_json({"type": "pong", "t": data.get("t")})
                 elif kind == "say":
                     ch = normalize_channel(data.get("channel") or conn.channel)
-                    msg = db.add_message(ch, conn.name, str(data.get("text", "")))
+                    msg = db.add_message(ch, conn.name, str(data.get("text", "")), reply_to=data.get("reply_to"))
                     await broadcast(app, msg)
                 else:
                     await ws.send_json({"type": "error", "error": f"unknown type {kind!r}"})
@@ -361,6 +362,7 @@ def create_app(cfg: ServerConfig, sweep_seconds: float = 5) -> web.Application:
     hangout.setup(app)
     auth.setup(app, cfg.web_dir)
     hostadmin.setup(app)
+    messages.setup(app)
     app.on_startup.append(_start_bg)
     app.on_cleanup.append(_stop_bg)
     return app

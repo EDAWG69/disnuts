@@ -137,6 +137,16 @@ the Windows app, **Reset mic permission** reopens the window with a blocked mic 
 (a blocked permission is also cleared at every start). Chat and voice reconnect by themselves after
 a network blip or a server restart.
 
+### Messages: reply, edit, delete
+
+Hover a message (or right-click it) to reply, edit, copy or delete it; Up arrow in an empty box
+edits your last message. You can edit and delete your own messages and clips; the host can delete
+anyone's. Deleting really deletes: the message is removed from the server (and a clip's file from
+disk) and disappears from every open window. Edits show "(edited)" and keep no old versions.
+Delete asks first; hold Shift to skip the question. **Settings > Privacy** has "Delete all my
+messages and clips", and for the host: clear a channel, delete messages older than N days, and an
+optional "message deleted" marker (off by default).
+
 ### Hotfix folder (host)
 
 Copies of `app.html`, `app.js` or `app.css` placed in the `web` folder next to `server.toml`
@@ -146,7 +156,8 @@ Open windows show "A new version of Disnuts is ready" with a Reload button.
 ## Privacy
 
 Disnuts keeps no access log, no IP addresses, no login history and no "last seen". It does
-not record calls. Messages and clips are stored only on the host's server, so the host can
+not record calls. Deleted messages and clips are removed from the server, not hidden; edited messages keep no
+old versions. Messages and clips are stored only on the host's server, so the host can
 read them; only invite people you trust to host. There is no analytics or telemetry, and the
 app makes no requests to anyone but your server.
 

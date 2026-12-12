@@ -225,6 +225,8 @@ function connect() {
     lastSockMsg = Date.now();
     var m; try { m = JSON.parse(ev.data); } catch (_) { return; }
     if (m.type === "message") onMessage(m.message);
+    else if (m.type === "deleted") onDeleted(m);
+    else if (m.type === "edited") onEdited(m.message);
     else if (m.type === "presence") {
       online = m.online; renderMembers(); updateReadout();
       var known = {}; members.forEach(function (x) { known[x.name.toLowerCase()] = 1; });
@@ -334,6 +336,7 @@ function onMessage(m) {
     list.push(m);
   }
   if (m.kind === "clip") loadClipsSummary();
+  if (pendingSent && mine(m) && m.channel === pendingSent.channel && m.text === pendingSent.text) pendingSent = null;
   if (ME && m.user !== ME.name) {
     var away = document.hidden || !document.hasFocus() || m.channel !== cur;
     var mention = new RegExp("@" + ME.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i").test(m.text || "");
@@ -363,11 +366,18 @@ function clipHTML(c) {
 }
 
 function msgHTML(m, prev) {
-  var cont = prev && prev.user === m.user && m.created_at - prev.created_at < 300 && fmtDay(prev.created_at) === fmtDay(m.created_at);
-  var body = m.kind === "clip" ? clipHTML(clipInfo(m)) : '<div class="txt">' + linkify(m.text) + "</div>";
+  if (m.deleted) return '<div class="msg gone" data-id="' + m.id + '"><div></div><div class="txt">message deleted</div></div>';
+  var cont = prev && !prev.deleted && !m.reply_to && prev.user === m.user && m.created_at - prev.created_at < 300 && fmtDay(prev.created_at) === fmtDay(m.created_at);
+  var body = m.kind === "clip" ? clipHTML(clipInfo(m)) : '<div class="txt">' + linkify(m.text) + (m.edited_at ? ' <span class="ed" title="' + esc(new Date(m.edited_at * 1000).toLocaleString()) + '">(edited)</span>' : "") + "</div>";
   var day = !prev || fmtDay(prev.created_at) !== fmtDay(m.created_at) ? '<div class="day"><span class="lbl">' + esc(fmtDay(m.created_at)) + "</span></div>" : "";
   return day + '<div class="msg' + (cont ? " cont" : "") + '" data-id="' + m.id + '"><div class="av ' + avClass(m.user) + '">' + initial(m.user) + "</div><div>" +
-    (cont ? "" : '<div class="who"><b>' + esc(m.user) + "</b><time>" + fmtTime(m.created_at) + "</time></div>") + body + "</div></div>";
+    (m.reply_to ? replyQuote(m) : "") +
+    (cont ? "" : '<div class="who"><b>' + esc(m.user) + "</b><time>" + fmtTime(m.created_at) + "</time></div>") + body + "</div>" + msgActions(m) + "</div>";
+}
+function rerenderMsgs() {   // re-draw without jumping (edits, deletes)
+  var el = $("msgs"), near = el.scrollHeight - el.scrollTop - el.clientHeight < 120, top = el.scrollTop;
+  renderMsgs();
+  if (!near) el.scrollTop = top;
 }
 function renderMsgs() {
   var list = msgsBy[cur] || [], h = '<div class="sys">Start of <b>#' + esc(cur) + "</b> · private server</div>";
@@ -392,15 +402,164 @@ $("msgs").addEventListener("load", function (e) { if (e.target.tagName === "IMG"
 
 function send() {
   var v = $("input").value.trim(); if (!v) return;
+  var body = { channel: cur, text: v };
+  pendingSent = { channel: cur, text: v, t: Date.now() };
+  if (replyTo && replyTo.channel === cur) body.reply_to = replyTo.id;
   if (sock && sock.readyState === 1) {
-    sock.send(JSON.stringify({ type: "say", channel: cur, text: v }));
-    $("input").value = "";
+    body.type = "say"; sock.send(JSON.stringify(body));
+    $("input").value = ""; clearReply();
   } else {
-    api("POST", "/api/messages", { channel: cur, text: v }).then(function () { $("input").value = ""; })
+    api("POST", "/api/messages", body).then(function () { $("input").value = ""; clearReply(); })
       .catch(function (e) { toast("Not sent: " + e.message); });
   }
 }
-$("input").addEventListener("keydown", function (e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+$("input").addEventListener("keydown", function (e) {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+  else if (e.key === "ArrowUp" && !$("input").value && !e.shiftKey && !e.ctrlKey && !e.altKey) {   // edit my last message
+    var l = msgsBy[cur] || [];
+    if (pendingSent && pendingSent.channel === cur && Date.now() - pendingSent.t < 5000) { e.preventDefault(); return; }   // my newest message isn't back yet: don't open an older one
+    for (var i = l.length - 1; i >= 0; i--) if (canEdit(l[i])) { e.preventDefault(); startEdit(l[i]); return; }
+  }
+  else if (e.key === "Escape" && replyTo) { e.stopPropagation(); clearReply(); }
+});
+
+/* ================================================================ MESSAGE ACTIONS: reply, edit, delete, copy
+   Delete really deletes on the server (row + clip file) and every window drops it live.
+   Edits replace the text; no old versions are kept. */
+var replyTo = null, editing = null, hoverMsg = null, pendingSent = null;
+function mine(m) { return m && ME && nameKey(m.user) === nameKey(ME.name); }
+function canEdit(m) { return m && !m.deleted && m.kind === "text" && mine(m); }
+function canDelete(m) { return m && !m.deleted && (mine(m) || (ME && ME.is_admin)); }
+function msgById(id, ch) { var l = msgsBy[ch || cur] || []; for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i]; return null; }
+function excerpt(m, n) { var t = m.kind === "clip" ? "clip: " + clipInfo(m).name : m.text || ""; return t.length > (n || 80) ? t.slice(0, n || 80) + "…" : t; }
+function replyQuote(m) {
+  var o = msgById(m.reply_to, m.channel);
+  return '<div class="rq"' + (o ? ' data-jump="' + o.id + '"' : "") + "><span>&#8618;</span>" +
+    (o && !o.deleted ? "<b>" + esc(o.user) + "</b> " + esc(excerpt(o, 90)) : "<i>original message deleted</i>") + "</div>";
+}
+function msgActions(m) {
+  var b = '<button data-ma="reply" title="Reply">Reply</button>';
+  if (canEdit(m)) b += '<button data-ma="edit" title="Edit (Up arrow in an empty box edits your last one)">Edit</button>';
+  b += '<button data-ma="copy" title="Copy text">Copy</button>';
+  if (canDelete(m)) b += '<button data-ma="del" class="danger" title="Delete (hold Shift to skip the question)">Delete</button>';
+  return '<div class="mact">' + b + "</div>";
+}
+function msgAction(act, m, shift, btn) {
+  if (!m) return;
+  if (act === "reply") startReply(m);
+  else if (act === "edit") startEdit(m);
+  else if (act === "copy") { copyText(m.kind === "clip" ? clipInfo(m).name : m.text, btn || document.createElement("button")); toast("Copied"); }
+  else if (act === "del") deleteMsg(m, shift);
+}
+$("msgs").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-ma]");
+  if (b) { var row = b.closest(".msg"); msgAction(b.dataset.ma, msgById(+row.dataset.id), e.shiftKey, b); return; }
+  var j = e.target.closest("[data-jump]");
+  if (j) { var t = $("msgs").querySelector('.msg[data-id="' + j.dataset.jump + '"]'); if (t) { t.scrollIntoView({ block: "center" }); t.classList.add("flash"); setTimeout(function () { t.classList.remove("flash"); }, 1200); } }
+});
+$("msgs").addEventListener("contextmenu", function (e) {
+  var row = e.target.closest(".msg[data-id]"), m = row && msgById(+row.dataset.id);
+  if (!m || m.deleted || e.target.closest("a, video, audio, textarea") || String(getSelection())) return;   // keep the browser menu for links, media, selected text
+  e.preventDefault();
+  var pm = $("pmenu");
+  pm.innerHTML = '<div class="pm-h">' + esc(m.user) + " · " + esc(fmtTime(m.created_at)) + "</div>" +
+    '<button class="pm-b" data-ma="reply">Reply</button>' + (canEdit(m) ? '<button class="pm-b" data-ma="edit">Edit</button>' : "") +
+    '<button class="pm-b" data-ma="copy">Copy text</button>' + (canDelete(m) ? '<button class="pm-b danger" data-ma="del">Delete' + (mine(m) ? "" : " (host)") + "</button>" : "") +
+    '<div class="pm-n">Shift+click Delete to skip the question.</div>';
+  pm.dataset.msg = m.id; pm.hidden = false;
+  pm.style.left = Math.min(e.clientX, innerWidth - 230) + "px"; pm.style.top = Math.min(e.clientY, innerHeight - 180) + "px";
+});
+$("pmenu").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-ma]"); if (!b) return;
+  $("pmenu").hidden = true; msgAction(b.dataset.ma, msgById(+$("pmenu").dataset.msg), e.shiftKey, b);
+});
+$("msgs").addEventListener("mouseover", function (e) { var r = e.target.closest(".msg[data-id]"); hoverMsg = r ? +r.dataset.id : null; });
+$("msgs").addEventListener("mouseleave", function () { hoverMsg = null; });
+document.addEventListener("keydown", function (e) {   // Delete over a message: ask; Shift+Delete: no question (not while typing)
+  if (e.key !== "Delete" || hoverMsg === null || capturing || isTyping(e) || $("scrim").classList.contains("show") || !$("setScrim").hidden) return;
+  var m = msgById(hoverMsg); if (canDelete(m)) { e.preventDefault(); deleteMsg(m, e.shiftKey); }
+});
+
+function deleteMsg(m, noAsk) {
+  if (!canDelete(m)) return;
+  function go() { api("DELETE", "/api/messages/" + m.id).catch(function (er) { toast("Not deleted: " + er.message); }); }
+  if (noAsk) { go(); return; }
+  var clip = m.kind === "clip";
+  openDlg(clip ? "DELETE CLIP" : "DELETE MESSAGE",
+    "<p>Delete " + (mine(m) ? "your " + (clip ? "clip" : "message") : (clip ? "this clip" : "this message") + " by <b>" + esc(m.user) + "</b>") +
+    "? It's removed from the server for everyone" + (clip ? ", and the file is deleted" : "") + ". This can't be undone.</p>" +
+    '<blockquote class="dq">' + esc(excerpt(m, 200)) + "</blockquote>" +
+    '<p class="snote">Tip: hold Shift when you click Delete to skip this question.</p>',
+    '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn danger" id="delGo">Delete</button>');
+  $("delGo").onclick = function () { closeDlg(); go(); };
+  $("delGo").focus();
+}
+function startReply(m) {
+  replyTo = m; cancelEdit();
+  $("replyBar").hidden = false;
+  $("replyT").innerHTML = "Replying to <b>" + esc(m.user) + "</b> <span>" + esc(excerpt(m, 70)) + "</span>";
+  $("input").focus();
+}
+function clearReply() { replyTo = null; $("replyBar").hidden = true; }
+$("replyX").addEventListener("click", function () { clearReply(); $("input").focus(); });
+
+function startEdit(m) {
+  if (!canEdit(m)) return;
+  cancelEdit();
+  var row = $("msgs").querySelector('.msg[data-id="' + m.id + '"]'), txt = row && row.querySelector(".txt");
+  if (!txt) return;
+  editing = m.id;
+  var box = document.createElement("div"); box.className = "medit";
+  box.innerHTML = '<textarea class="in" maxlength="4000" rows="2"></textarea><div class="snote">Enter to save · Esc to cancel · empty to delete</div>';
+  txt.replaceWith(box);
+  var ta = box.querySelector("textarea"); ta.value = m.text; ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  ta.style.height = Math.min(200, ta.scrollHeight + 2) + "px";
+  if (row.getBoundingClientRect().bottom > $("msgs").getBoundingClientRect().bottom) row.scrollIntoView({ block: "end" });
+  ta.addEventListener("input", function () { ta.style.height = "auto"; ta.style.height = Math.min(200, ta.scrollHeight + 2) + "px"; });
+  ta.addEventListener("keydown", function (e) {
+    e.stopPropagation();
+    if (e.key === "Escape") { e.preventDefault(); cancelEdit(); $("input").focus(); }
+    else if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      var v = ta.value.trim();
+      if (v === m.text) { cancelEdit(); $("input").focus(); return; }
+      if (!v) { cancelEdit(); deleteMsg(m, false); return; }
+      ta.disabled = true;
+      api("PATCH", "/api/messages/" + m.id, { text: v }).then(function (j) { editing = null; onEdited(j.message); $("input").focus(); })
+        .catch(function (er) { ta.disabled = false; toast("Not saved: " + er.message); });
+    }
+  });
+}
+function cancelEdit() { if (editing === null) return; editing = null; rerenderMsgs(); }
+
+function onEdited(m) {
+  var l = msgsBy[m.channel]; if (!l) return;
+  for (var i = 0; i < l.length; i++) if (l[i].id === m.id) { l[i] = m; break; }
+  if (m.channel !== cur) return;
+  if (editing !== null && editing !== m.id) {   // someone else's edit while I'm editing: patch just that row
+    var t = $("msgs").querySelector('.msg[data-id="' + m.id + '"] .txt');
+    if (t) t.innerHTML = linkify(m.text) + ' <span class="ed">(edited)</span>';
+    return;
+  }
+  if (editing === m.id) editing = null;
+  rerenderMsgs();
+}
+function onDeleted(ev) {
+  var l = msgsBy[ev.channel], gone = {}, clip = false;
+  ev.ids.forEach(function (id) { gone[id] = 1; });
+  if (replyTo && gone[replyTo.id]) clearReply();
+  if (editing !== null && gone[editing]) editing = null;
+  if (l) {
+    msgsBy[ev.channel] = ev.placeholder
+      ? l.map(function (m) { if (!gone[m.id]) return m; clip = clip || m.kind === "clip"; return { id: m.id, channel: m.channel, user: m.user, created_at: m.created_at, deleted: true }; })
+      : l.filter(function (m) { if (gone[m.id]) { clip = clip || m.kind === "clip"; return false; } return true; });
+  }
+  if (clip || !l) loadClipsSummary();
+  if (ev.channel === cur && l) {
+    if (editing !== null) { var keep = editing; editing = null; rerenderMsgs(); var em = msgById(keep); if (em) startEdit(em); }
+    else rerenderMsgs();
+  }
+}
 $("sendBtn").addEventListener("click", send);
 
 /* ================================================================ CLIPS: upload with progress */
@@ -1501,7 +1660,11 @@ $("setNav").addEventListener("click", function (e) {
   var b = e.target.closest("[data-sec]"); if (!b) return;
   setSec = b.dataset.sec; capturing = null; renderSettings();
 });
-document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !capturing && !$("setScrim").hidden) { e.stopPropagation(); closeSettings(); } }, true);
+document.addEventListener("keydown", function (e) {
+  if (e.key !== "Escape" || capturing || $("setScrim").hidden) return;
+  e.stopPropagation();
+  if ($("scrim").classList.contains("show")) closeDlg(); else closeSettings();   // a dialog on top of Settings closes first
+}, true);
 
 function refreshDevices() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return Promise.resolve();
@@ -1542,11 +1705,12 @@ function renderSettings() {
   document.querySelectorAll("#setNav [data-sec]").forEach(function (b) { b.classList.toggle("on", b.dataset.sec === setSec); });
   $("setNav").querySelector("[data-sec=host]").hidden = !(ME && ME.is_admin);
   if (setSec === "host" && !(ME && ME.is_admin)) setSec = "voice";
-  var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, advanced: secAdvanced, host: secHost }[setSec]();
+  var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, privacy: secPrivacy, advanced: secAdvanced, host: secHost }[setSec]();
   var body = $("setBody"), top = body.scrollTop;
   body.innerHTML = h; body.scrollTop = top;
   if (setSec === "account") loadSessions();
   if (setSec === "host") loadPeople();
+  if (setSec === "privacy" && ME.is_admin) api("GET", "/api/server-settings").then(function (j) { var t = $("phTog"); if (t) t.checked = j.settings.deleted_placeholder; }).catch(function () {});
   if (setSec === "advanced") { var el = $("dbgLog"); if (el) { el.textContent = LOG.join("\n"); el.scrollTop = el.scrollHeight; } }
 }
 
@@ -1627,6 +1791,35 @@ function secAccount() {
   h += '<div class="srow"><div class="sl"><div class="sh">Log out everywhere also stops old login links and the command-line key; log in again with your password.</div></div>' +
     '<div class="sctl"><button class="btn" id="sLogout">Log out</button><button class="btn danger" id="sLogoutAll">Log out of all devices</button></div></div>';
   return h;
+}
+function secPrivacy() {
+  var h = "<h2>Privacy</h2><p class=\"snote\">Deleting removes messages and clip files from the server for good (not hidden: gone). " +
+    "Edits keep no old versions. Right-click a message, or hover it, to reply, edit, copy or delete it.</p>";
+  h += "<h3>Your messages</h3>" + sRow("Delete all my messages and clips", "Every message and clip you've posted, in every channel. Others' replies stay.",
+    '<button class="btn danger" id="delAll">Delete all…</button>');
+  if (ME.is_admin) {
+    h += "<h3>Server (host)</h3>" +
+      sRow("Show \u201cmessage deleted\u201d", "Leave a small marker where a message was deleted, until the page reloads. Off: it just disappears.",
+        '<label class="tg"><input type="checkbox" id="phTog"><span></span></label>') +
+      sRow("Clear a channel", "Delete every message and clip in one channel, for everyone.",
+        '<select class="in" id="purgeCh">' + channelList.map(function (c) { return '<option value="' + esc(c) + '"' + (c === cur ? " selected" : "") + ">#" + esc(c) + "</option>"; }).join("") +
+        '</select><button class="btn danger" id="purgeChGo">Clear…</button>') +
+      sRow("Delete old messages", "Delete messages and clips older than this many days, in all channels.",
+        '<input class="in num" id="purgeDays" type="number" min="1" max="3650" value="30"><button class="btn danger" id="purgeOldGo">Delete…</button>');
+  }
+  return h;
+}
+function typedConfirm(title, html, word, label, run) {
+  openDlg(title, html + '<label class="fld" style="margin-top:10px">Type ' + esc(word) + ' to confirm<input class="in" id="tcIn" autocomplete="off" spellcheck="false"></label><div class="gate-err" id="tcErr"></div>',
+    '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn danger" id="tcGo" disabled>' + label + "</button>");
+  $("tcIn").addEventListener("input", function () { $("tcGo").disabled = this.value.trim() !== word; });
+  $("tcIn").addEventListener("keydown", function (e) { if (e.key === "Enter" && !$("tcGo").disabled) $("tcGo").click(); });
+  $("tcGo").onclick = function () {
+    this.disabled = true;
+    run().then(function (j) { closeDlg(); toast("Deleted " + j.deleted + " message" + (j.deleted === 1 ? "" : "s")); })
+      .catch(function (er) { $("tcErr").textContent = er.message; $("tcGo").disabled = false; });
+  };
+  $("tcIn").focus();
 }
 function secHost() {
   return '<h2>People</h2><p class="snote">Everyone with an account or a network invite. Inviting and removing change the private network, so they only work in Disnuts on the host PC.</p>' +
@@ -1725,6 +1918,7 @@ $("setBody").addEventListener("input", function (e) {
 });
 $("setBody").addEventListener("change", function (e) {
   var el = e.target;
+  if (el.id === "phTog") { api("PUT", "/api/server-settings", { deleted_placeholder: el.checked }).catch(function (er) { toast(er.message); el.checked = !el.checked; }); return; }
   if (el.dataset.s && el.type !== "range") {
     setS(el.dataset.s, coerce(el.dataset.s, el));
     if (el.dataset.s === "sounds.pack") renderSettings();
@@ -1747,6 +1941,14 @@ $("setBody").addEventListener("click", function (e) {
     api("DELETE", "/api/sessions/" + encodeURIComponent(d.endsess)).then(function (j) { if (j.was_current) location.replace("/"); else loadSessions(); }).catch(function (er) { toast(er.message); });
   }
   else if (b.id === "hInvite") inviteFriend("");
+  else if (b.id === "delAll") typedConfirm("DELETE ALL MY MESSAGES", "<p>This deletes <b>every message and clip you've ever posted</b> on this server, in every channel, for everyone. It can't be undone.</p>",
+    "DELETE", "Delete everything", function () { return api("POST", "/api/me/delete-all", { confirm: "DELETE" }); });
+  else if (b.id === "purgeChGo") { var pc = $("purgeCh").value;
+    typedConfirm("CLEAR #" + pc.toUpperCase(), "<p>Delete every message and clip in <b>#" + esc(pc) + "</b>, for everyone? It can't be undone.</p>", pc, "Clear channel",
+      function () { return api("POST", "/api/host/purge", { channel: pc }); }); }
+  else if (b.id === "purgeOldGo") { var dd = Math.max(1, +$("purgeDays").value || 0);
+    typedConfirm("DELETE OLD MESSAGES", "<p>Delete every message and clip older than <b>" + dd + " day" + (dd === 1 ? "" : "s") + "</b>, in all channels, for everyone?</p>", "DELETE", "Delete",
+      function () { return api("POST", "/api/host/purge", { older_than_days: dd }); }); }
   else if (d.newcode) inviteFriend(d.newcode);
   else if (d.remove) removePerson(d.remove, d.acc === "1");
   else if (b.id === "resetKeys") { if (confirm("Reset every keybind to its default?")) { S.keybinds = clone(DEFAULTS.keybinds); saveSettings(); applySettings(); renderSettings(); } }

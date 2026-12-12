@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS user_settings (
     data TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS server_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_clip ON messages(clip_id);
 CREATE TABLE IF NOT EXISTS clips (
     id TEXT PRIMARY KEY,
     filename TEXT NOT NULL,
@@ -93,6 +98,11 @@ USER_COLUMNS = {
 SESSION_COLUMNS = {
     "created_at": "REAL",           # when this login started (shown in Settings > Account)
 }
+MESSAGE_COLUMNS = {
+    "edited_at": "REAL",            # set when the author edits; no old versions are kept
+    "reply_to": "INTEGER",          # id of the message this one answers (may be gone)
+}
+SERVER_SETTINGS = {"deleted_placeholder": False}   # host choices; stored in server_settings
 MAX_SETTINGS_BYTES = 64 * 1024
 
 
@@ -179,6 +189,10 @@ class DB:
         for col, decl in USER_COLUMNS.items():
             if col not in have:
                 self.conn.execute(f"ALTER TABLE users ADD COLUMN {col} {decl}")
+        have = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
+        for col, decl in MESSAGE_COLUMNS.items():
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE messages ADD COLUMN {col} {decl}")
         have = {r[1] for r in self.conn.execute("PRAGMA table_info(sessions)")}
         for col, decl in SESSION_COLUMNS.items():
             if col not in have:
@@ -413,19 +427,75 @@ class DB:
         return self.conn.execute("SELECT id, name FROM users WHERE name=?", (name,)).fetchone()
 
     # ---- messages --------------------------------------------------------
-    def add_message(self, channel: str, user: str, text: str, kind: str = "text", clip_id: str | None = None) -> dict:
+    @staticmethod
+    def _clean_text(text: str) -> str:
         text = (text or "").strip()
         if not text:
             raise ValueError("empty message")
         if len(text) > MAX_TEXT:
             raise ValueError(f"message too long (max {MAX_TEXT} chars)")
+        return text
+
+    def add_message(self, channel: str, user: str, text: str, kind: str = "text", clip_id: str | None = None,
+                    reply_to: int | None = None) -> dict:
+        text = self._clean_text(text)
         now = time.time()
+        if reply_to is not None:
+            try:
+                reply_to = int(reply_to)
+            except (TypeError, ValueError):
+                reply_to = None
+        if reply_to is not None and not self.conn.execute(
+                "SELECT 1 FROM messages WHERE id=? AND channel=?", (reply_to, channel)).fetchone():
+            reply_to = None
         cur = self.conn.execute(
-            "INSERT INTO messages(channel, user, text, kind, clip_id, created_at) VALUES (?,?,?,?,?,?)",
-            (channel, user, text, kind, clip_id, now),
+            "INSERT INTO messages(channel, user, text, kind, clip_id, created_at, reply_to) VALUES (?,?,?,?,?,?,?)",
+            (channel, user, text, kind, clip_id, now, reply_to),
         )
         return {"id": cur.lastrowid, "channel": channel, "user": user, "text": text,
-                "kind": kind, "clip_id": clip_id, "created_at": now}
+                "kind": kind, "clip_id": clip_id, "created_at": now, "edited_at": None, "reply_to": reply_to}
+
+    def message(self, msg_id: int) -> dict | None:
+        r = self.conn.execute("SELECT * FROM messages WHERE id=?", (msg_id,)).fetchone()
+        return dict(r) if r else None
+
+    def edit_message(self, msg_id: int, text: str) -> dict:
+        """Replace the text in place (the old text is not kept anywhere)."""
+        text = self._clean_text(text)
+        self.conn.execute("UPDATE messages SET text=?, edited_at=? WHERE id=? AND kind='text'", (text, time.time(), msg_id))
+        return self.message(msg_id)
+
+    def delete_messages(self, where: str, args: tuple) -> list[dict]:
+        """Really delete (rows gone) the matching messages and any clips they carried.
+        Returns [{id, channel, clip_id}] so the caller can remove clip files and tell everyone."""
+        rows = [dict(r) for r in self.conn.execute(f"SELECT id, channel, clip_id FROM messages WHERE {where}", args)]
+        if rows:
+            self.conn.execute(f"DELETE FROM messages WHERE {where}", args)
+            for cid in [r["clip_id"] for r in rows if r["clip_id"]]:
+                self.conn.execute("DELETE FROM clips WHERE id=?", (cid,))
+        return rows
+
+    def delete_clip(self, clip_id: str) -> list[dict]:
+        """Delete a clip and every message that posted it."""
+        gone = self.delete_messages("clip_id=?", (clip_id,))
+        self.conn.execute("DELETE FROM clips WHERE id=?", (clip_id,))
+        return gone
+
+    def server_settings(self) -> dict:
+        out = dict(SERVER_SETTINGS)
+        for r in self.conn.execute("SELECT key, value FROM server_settings"):
+            if r["key"] in out:
+                try:
+                    out[r["key"]] = json.loads(r["value"])
+                except ValueError:
+                    pass
+        return out
+
+    def set_server_setting(self, key: str, value):
+        if key not in SERVER_SETTINGS or type(value) is not type(SERVER_SETTINGS[key]):
+            raise ValueError("unknown setting")
+        self.conn.execute("INSERT INTO server_settings(key, value) VALUES (?,?) "
+                          "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
 
     def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list[dict]:
         limit = max(1, min(int(limit), 500))
