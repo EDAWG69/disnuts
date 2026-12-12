@@ -58,6 +58,11 @@ var DEFAULT_CHANNELS = ["general", "clips", "plans"];
 var TOPICS = { general: "Hang out. Drop a clip anywhere to share it.", clips: "Uploads stay on the Disnuts server. Full quality, no compression.", plans: "Schedule + loadouts" };
 var channelList = DEFAULT_CHANNELS.slice();
 var cur = "general";
+var CHS = [];                        // channel rows from the server: {id, name, kind, category_id, topic, position, created_by}
+var CATS = [];                       // categories: {id, name, position, created_by}
+var SERVER = { name: "Disnuts", icon: null, members_can_create_channels: true };
+var canCreate = false;
+var vroom = "squad";                 // the voice channel you're in (or will join)
 var msgsBy = {};                     // channel -> [message]
 var unread = {};
 var sock = null, sockDelay = 1000, pingSent = 0, rtt = null;
@@ -236,8 +241,10 @@ function boot() {
   var k = location.hash.match(/[#&]k=([^&]+)/), t = location.hash.match(/[#&]t=([^&]+)/);
   var inv = location.hash.match(/[#&]i=([^&]+)/), invName = location.hash.match(/[#&]n=([^&]+)/), invFrom = location.hash.match(/[#&]f=([A-Za-z0-9_.-]{1,32})/);
   var lh = location.hash.match(/[#&]lh=([0-9]+\.[A-Za-z0-9_-]+)/);
+  var sl = location.hash.match(/[#&]sl=([A-Za-z0-9_-]+)/);
+  if (sl) slMergeIn(sl[1]);
   if (lh) { try { sessionStorage.setItem("disnuts-lh", lh[1]); } catch (_) {} }   // the Windows app's mic-reset helper
-  if (k || t || inv || lh) history.replaceState(null, "", location.pathname);   // never leave secrets in the address bar
+  if (k || t || inv || lh || sl) history.replaceState(null, "", location.pathname);   // never leave secrets in the address bar
   if (k) steps = steps.then(function () {
     return api("POST", "/api/session", undefined, { Authorization: "Bearer " + decodeURIComponent(k[1]) })
       .catch(function (e) { toast("That login link doesn't work any more (" + e.message + ")"); });
@@ -287,10 +294,8 @@ function startApp() {
   loadMembers();
   loadNotices();
   loadClipsSummary();
-  api("GET", "/api/channels").then(function (j) {
-    j.channels.forEach(function (c) { if (channelList.indexOf(c.channel) < 0) channelList.push(c.channel); });
-    renderRail();
-  }).catch(function () {});
+  loadChannels();
+  renderServers();
   switchCh("general");
   loadSettings();
   connect();
@@ -334,6 +339,7 @@ function connect() {
     if (list) fetchMessages(cur, list.length ? list[list.length - 1].id : null);
     Object.keys(msgsBy).forEach(function (ch) { if (ch !== cur) delete msgsBy[ch]; });
     loadWall();
+    if (again) loadChannels();
     sendPing();
   };
   ws.onmessage = function (ev) {
@@ -351,6 +357,7 @@ function connect() {
     else if (m.type === "wall") wallEvent(m);
     else if (m.type === "notice") showNotices([m.notice]);
     else if (m.type === "members") loadMembers();
+    else if (m.type === "channels") applyChannels(m);
     else if (m.type === "pong") { rtt = Math.round(performance.now() - m.t); updateReadout(); }
     else if (m.type === "hello" || m.type === "version") onServerVersion(m);
     else if (m.type === "error") { toast(m.error); if (m.logged_out) { leaveVoice(true); setTimeout(function () { location.replace("/"); }, 1200); } }
@@ -387,49 +394,417 @@ $("verReload").addEventListener("click", function () { markRejoin(); location.re
 $("verLater").addEventListener("click", function () { $("verBar").hidden = true; });
 
 /* ================================================================ CHANNELS + CHAT */
+function chByName(n) { for (var i = 0; i < CHS.length; i++) if (CHS[i].name === n) return CHS[i]; return null; }
+function chById(id) { for (var i = 0; i < CHS.length; i++) if (CHS[i].id === id) return CHS[i]; return null; }
+function catById(id) { for (var i = 0; i < CATS.length; i++) if (CATS[i].id === id) return CATS[i]; return null; }
+function vname(n) { n = String(n || ""); return n.charAt(0).toUpperCase() + n.slice(1); }
+function canManage(row) { return !!(ME && row && (ME.is_admin || (row.created_by != null && row.created_by === ME.id))); }
+function voiceRooms() { return CHS.filter(function (c) { return c.kind === "voice"; }).map(function (c) { return c.name; }); }
+function peerRoom(p) { return p.room || "squad"; }
+function vuHTML(u) {
+  var flags = "";
+  if (!u.mic) flags += I.micOff;
+  if (u.name === ME.name && deaf) flags += I.headOff;
+  if (u.sharing) flags += '<span class="live">LIVE</span>';
+  if (S.mutes[nameKey(u.name)] && u.name !== ME.name) flags += '<span class="lm" title="Muted by you">M</span>';
+  return '<div class="vu" data-vu="' + esc(u.name) + '"' + (u.name === ME.name ? "" : ' title="Volume / mute for you"') + ">" + avHTML(u.name, "", ' data-talkname="' + esc(u.name) + '"') + esc(u.name) + '<span class="flags">' + flags + "</span></div>";
+}
+function chMore(c) { return canManage(c) ? '<button class="chm" data-chm="' + c.id + '" aria-label="Options for ' + esc(c.name) + '" title="Edit or delete">&#8943;</button>' : ""; }
+function chRow(c) {
+  if (c.kind === "text") {
+    return '<div class="chw" data-cid="' + c.id + '"><button class="ch' + (cur === c.name ? " on" : "") + '" data-ch="' + esc(c.name) + '"' + (c.topic ? ' title="' + esc(c.topic) + '"' : "") +
+      '><span class="ico">#</span><span class="nm">' + esc(c.name) + "</span>" + (unread[c.name] && cur !== c.name ? '<span class="unread"></span>' : "") + "</button>" + chMore(c) + "</div>";
+  }
+  var here = voiceRoster.filter(function (p) { return peerRoom(p) === c.name; });
+  return '<div class="chw" data-cid="' + c.id + '"><button class="ch' + (inVoice && vroom === c.name ? " on" : "") + '" data-voice="' + esc(c.name) + '"><span class="ico">' + I.spk +
+    '</span><span class="nm">' + esc(vname(c.name)) + '</span><span class="ct">' + here.length + "/4</span></button>" + chMore(c) + "</div>" +
+    (here.length ? '<div class="vusers">' + here.map(vuHTML).join("") + "</div>" : "");
+}
+function grpHead(label, kind, cat) {
+  var add = canCreate ? '<button class="gadd" data-new="' + kind + '"' + (cat ? ' data-cat="' + cat + '"' : "") + ' aria-label="Create ' + kind + ' channel" title="Create ' + kind + ' channel">+</button>' : "";
+  return '<div class="grp"><span class="lbl">' + label + "</span>" + add + "</div>";
+}
 function renderRail() {
-  var h = '<div class="grp"><span class="lbl">Text</span><span class="lbl">' + channelList.length + "</span></div>";
-  channelList.forEach(function (k) {
-    h += '<button class="ch' + (cur === k ? " on" : "") + '" data-ch="' + esc(k) + '"><span class="ico">#</span><span class="nm">' + esc(k) + "</span>" +
-      (unread[k] && cur !== k ? '<span class="unread"></span>' : "") + "</button>";
+  var h = "", loose = CHS.filter(function (c) { return !c.category_id; });
+  h += grpHead("Text", "text");
+  loose.filter(function (c) { return c.kind === "text"; }).forEach(function (c) { h += chRow(c); });
+  h += grpHead("Voice", "voice");
+  loose.filter(function (c) { return c.kind === "voice"; }).forEach(function (c) { h += chRow(c); });
+  CATS.forEach(function (cat) {
+    h += '<div class="grp cat" data-catid="' + cat.id + '"><span class="lbl">' + esc(cat.name) + '</span><span class="gbtns">' +
+      (canCreate ? '<button class="gadd" data-new="text" data-cat="' + cat.id + '" aria-label="Create channel in ' + esc(cat.name) + '" title="Create channel">+</button>' : "") +
+      (canManage(cat) ? '<button class="gadd" data-catm="' + cat.id + '" aria-label="Options for ' + esc(cat.name) + '" title="Rename, move or delete">&#8943;</button>' : "") + "</span></div>";
+    CHS.filter(function (c) { return c.category_id === cat.id; }).forEach(function (c) { h += chRow(c); });
   });
-  h += '<button class="ch add" data-add="1"><span class="ico">+</span><span class="nm">new channel</span></button>';
-  h += '<div class="grp"><span class="lbl">Voice</span><span class="lbl">1</span></div>';
-  h += '<button class="ch' + (inVoice ? " on" : "") + '" data-voice="squad"><span class="ico">' + I.spk + '</span><span class="nm">Squad</span><span class="ct">' + voiceRoster.length + "/4</span></button>";
-  h += '<div class="vusers">';
-  voiceRoster.forEach(function (u) {
-    var flags = "";
-    if (!u.mic) flags += I.micOff;
-    if (u.name === ME.name && deaf) flags += I.headOff;
-    if (u.sharing) flags += '<span class="live">LIVE</span>';
-    if (S.mutes[nameKey(u.name)] && u.name !== ME.name) flags += '<span class="lm" title="Muted by you">M</span>';
-    h += '<div class="vu" data-vu="' + esc(u.name) + '"' + (u.name === ME.name ? "" : ' title="Volume / mute for you"') + ">" + avHTML(u.name, "", ' data-talkname="' + esc(u.name) + '"') + esc(u.name) + '<span class="flags">' + flags + "</span></div>";
-  });
-  h += "</div>";
+  if (canCreate) h += '<button class="ch add" data-newcat="1"><span class="ico">+</span><span class="nm">Create category</span></button>';
+  // someone in a voice room this app doesn't know yet: still show them
+  var known = voiceRooms(), stray = CHS.length ? voiceRoster.filter(function (p) { return known.indexOf(peerRoom(p)) < 0; }) : voiceRoster;
+  if (stray.length) h += '<div class="vusers">' + stray.map(vuHTML).join("") + "</div>";
   $("chs").innerHTML = h;
   $("memberCount").textContent = members.length + " member" + (members.length === 1 ? "" : "s");
+  $("srvName").textContent = SERVER.name;
+  $("srvBtn").hidden = !(ME && ME.is_admin);
   document.documentElement.classList.toggle("in-voice", voiceRoster.length > 0);
 }
 $("chs").addEventListener("click", function (e) {
   var vu = e.target.closest("[data-vu]");
   if (vu) { var r = vu.getBoundingClientRect(); openPeerMenu(vu.dataset.vu, r.right + 4, r.top); return; }
   var b = e.target.closest("button"); if (!b) return;
-  if (b.dataset.ch) { switchCh(b.dataset.ch); closeNav(); }
-  else if (b.dataset.add) {
-    var n = (prompt("New channel name (a-z, 0-9, - and _):") || "").trim().replace(/^#/, "").toLowerCase();
-    if (!n) return;
-    if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(n)) { toast("Channel names: a-z, 0-9, - and _ (up to 32)"); return; }
-    if (channelList.indexOf(n) < 0) channelList.push(n);
-    switchCh(n); closeNav();
-  }
-  else if (b.dataset.voice === "squad") { if (!inVoice) joinVoice(); closeNav(); }
+  var br = b.getBoundingClientRect();
+  if (b.dataset.new) channelDlg(null, b.dataset.new, b.dataset.cat ? +b.dataset.cat : null);
+  else if (b.dataset.chm) chMenu(chById(+b.dataset.chm), br.right + 4, br.top);
+  else if (b.dataset.catm) catMenu(catById(+b.dataset.catm), br.right + 4, br.top);
+  else if (b.dataset.newcat) categoryDlg(null);
+  else if (b.dataset.ch) { switchCh(b.dataset.ch); closeNav(); }
+  else if (b.dataset.voice) { goVoice(b.dataset.voice); closeNav(); }
 });
+$("chs").addEventListener("contextmenu", function (e) {
+  if (e.target.closest("[data-vu]")) return;
+  var w = e.target.closest("[data-cid]"), g = e.target.closest("[data-catid]");
+  if (w) { var c = chById(+w.dataset.cid); if (canManage(c)) { e.preventDefault(); chMenu(c, e.clientX, e.clientY); } }
+  else if (g) { var cat = catById(+g.dataset.catid); if (canManage(cat)) { e.preventDefault(); catMenu(cat, e.clientX, e.clientY); } }
+});
+function goVoice(room) {
+  if (inVoice && vroom === room) return;
+  if (inVoice) leaveVoice(true);
+  vroom = room; joinVoice();
+}
+
+/* ---- channel list from the server (live: every change arrives as a "channels" event) ---- */
+function loadChannels() { return api("GET", "/api/channels").then(applyChannels).catch(function () {}); }
+function applyChannels(j) {
+  CHS = j.channels || []; CATS = j.categories || [];
+  if (j.server) applyServer(j.server);
+  canCreate = j.can_create !== undefined ? !!j.can_create : !!(ME && (ME.is_admin || SERVER.members_can_create_channels));
+  channelList = CHS.filter(function (c) { return c.kind === "text"; }).map(function (c) { return c.name; });
+  var rn = j.renamed;
+  if (rn && rn.from !== rn.to) {
+    if (msgsBy[rn.from]) { msgsBy[rn.to] = msgsBy[rn.from].map(function (m) { m.channel = rn.to; return m; }); delete msgsBy[rn.from]; }
+    if (unread[rn.from]) { unread[rn.to] = true; delete unread[rn.from]; }
+    if (inVoice && vroom === rn.from) vroom = rn.to;
+    if (cur === rn.from) { switchCh(rn.to); updateVoiceLabels(); return; }
+  }
+  if (j.removed) {
+    delete msgsBy[j.removed]; delete unread[j.removed];
+    if (inVoice && vroom === j.removed) leaveVoice(true);
+  }
+  if (!chByName(cur) && channelList.length) {
+    if (j.removed === cur) toast("#" + cur + " was deleted");
+    switchCh(channelList.indexOf("general") >= 0 ? "general" : channelList[0]);
+    return;
+  }
+  if (voiceRooms().indexOf(vroom) < 0 && !inVoice) vroom = voiceRooms()[0] || "squad";
+  setChHeader(); renderRail(); updateVoiceLabels();
+}
+function setChHeader() {
+  var c = chByName(cur);
+  $("chName").textContent = "# " + cur;
+  $("chTopic").textContent = c ? c.topic : (TOPICS[cur] || "");
+  $("input").placeholder = "Message #" + cur;
+}
+function siblings(c) { return CHS.filter(function (x) { return x.kind === c.kind && (x.category_id || null) === (c.category_id || null); }); }
+function moveCh(c, d) {
+  var sib = siblings(c), i = sib.indexOf(c);
+  if (i + d < 0 || i + d >= sib.length) return;
+  api("PATCH", "/api/channels/" + c.id, { position: i + d }).catch(function (er) { toast(er.message); });
+}
+function moveCat(cat, d) {
+  var i = CATS.indexOf(cat);
+  if (i + d < 0 || i + d >= CATS.length) return;
+  api("PATCH", "/api/categories/" + cat.id, { position: i + d }).catch(function (er) { toast(er.message); });
+}
+function menuAt(html, x, y) {
+  var m = $("pmenu");
+  m.innerHTML = html; m.hidden = false;
+  m.style.left = Math.min(x, innerWidth - 230) + "px"; m.style.top = Math.min(y, innerHeight - 200) + "px";
+  var f = m.querySelector("button"); if (f) f.focus();
+}
+function chMenu(c, x, y) {
+  if (!c) return;
+  var sib = siblings(c), i = sib.indexOf(c);
+  menuAt('<div class="pm-h">' + (c.kind === "text" ? "#" + esc(c.name) : esc(vname(c.name))) + "</div>" +
+    '<button class="pm-b" data-cm="edit" data-id="' + c.id + '">Edit channel</button>' +
+    (i > 0 ? '<button class="pm-b" data-cm="up" data-id="' + c.id + '">Move up</button>' : "") +
+    (i < sib.length - 1 ? '<button class="pm-b" data-cm="down" data-id="' + c.id + '">Move down</button>' : "") +
+    (c.name === "general" ? "" : '<button class="pm-b danger" data-cm="del" data-id="' + c.id + '">Delete channel</button>'), x, y);
+}
+function catMenu(cat, x, y) {
+  if (!cat) return;
+  var i = CATS.indexOf(cat);
+  menuAt('<div class="pm-h">' + esc(cat.name) + "</div>" +
+    '<button class="pm-b" data-km="edit" data-id="' + cat.id + '">Rename category</button>' +
+    (i > 0 ? '<button class="pm-b" data-km="up" data-id="' + cat.id + '">Move up</button>' : "") +
+    (i < CATS.length - 1 ? '<button class="pm-b" data-km="down" data-id="' + cat.id + '">Move down</button>' : "") +
+    '<button class="pm-b danger" data-km="del" data-id="' + cat.id + '">Delete category</button>', x, y);
+}
+$("pmenu").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-cm],[data-km]"); if (!b) return;
+  $("pmenu").hidden = true;
+  if (b.dataset.cm) {
+    var c = chById(+b.dataset.id); if (!c) return;
+    if (b.dataset.cm === "edit") channelDlg(c);
+    else if (b.dataset.cm === "up") moveCh(c, -1);
+    else if (b.dataset.cm === "down") moveCh(c, 1);
+    else if (b.dataset.cm === "del") deleteChannel(c);
+  } else {
+    var cat = catById(+b.dataset.id); if (!cat) return;
+    if (b.dataset.km === "edit") categoryDlg(cat);
+    else if (b.dataset.km === "up") moveCat(cat, -1);
+    else if (b.dataset.km === "down") moveCat(cat, 1);
+    else if (b.dataset.km === "del") deleteCategory(cat);
+  }
+});
+function enterSubmits(f, go) {   // Enter in any field saves (forms here have their buttons in the dialog footer)
+  f.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") && e.target.type !== "radio") go(e);
+  });
+}
+function catOptions(sel) {
+  return '<option value="">No category</option>' + CATS.map(function (k) { return '<option value="' + k.id + '"' + (sel === k.id ? " selected" : "") + ">" + esc(k.name) + "</option>"; }).join("");
+}
+function channelDlg(c, kind, catId) {
+  if (!c && !canCreate) { toast("Only the host can make channels on this server"); return; }
+  kind = c ? c.kind : (kind || "text");
+  openDlg(c ? "EDIT CHANNEL" : "CREATE CHANNEL",
+    '<form id="chForm">' +
+    (c ? "" : '<div class="kindpick" role="radiogroup" aria-label="Channel type">' +
+      '<label><input type="radio" name="kind" value="text"' + (kind === "text" ? " checked" : "") + '><span><b># Text</b>Messages, clips and links</span></label>' +
+      '<label><input type="radio" name="kind" value="voice"' + (kind === "voice" ? " checked" : "") + '><span><b>Voice</b>Talk and share your screen</span></label></div>') +
+    '<label class="fld">Name<input class="in" name="name" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" required value="' + esc(c ? c.name : "") + '" placeholder="new-channel"></label>' +
+    '<label class="fld" id="chTopicF"' + (kind === "voice" ? " hidden" : "") + '>Topic<input class="in" name="topic" maxlength="200" autocomplete="off" value="' + esc(c ? c.topic : "") + '"></label>' +
+    '<label class="fld">Category<select class="in" name="cat">' + catOptions(c ? c.category_id : catId) + "</select></label>" +
+    '<p class="snote">Names: a-z, 0-9, - and _ (spaces become -).</p><div class="gate-err" id="chErr"></div></form>',
+    (c && canManage(c) && c.name !== "general" ? '<button class="btn danger" id="chDel">Delete</button>' : "") +
+    '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn accent" id="chGo">' + (c ? "Save" : "Create") + "</button>");
+  var f = $("chForm");
+  f.addEventListener("change", function (e) { if (e.target.name === "kind") $("chTopicF").hidden = e.target.value === "voice"; });
+  function go(e) {
+    if (e) e.preventDefault();
+    var name = f.elements.name.value.trim().replace(/^#/, "").toLowerCase().replace(/\s+/g, "-");
+    var cat = f.elements.cat.value ? +f.elements.cat.value : null;
+    var body = { name: name, category_id: cat };
+    if (!c || c.kind === "text") body.topic = f.elements.topic.value;
+    if (!c) body.kind = (f.querySelector("input[name=kind]:checked") || {}).value || "text";
+    $("chGo").disabled = true; $("chErr").textContent = "";
+    api(c ? "PATCH" : "POST", c ? "/api/channels/" + c.id : "/api/channels", body).then(function (j) {
+      closeDlg();
+      return loadChannels().then(function () {
+        if (!c && j.channel.kind === "text") switchCh(j.channel.name);
+        if (!c) toast((j.channel.kind === "text" ? "#" + j.channel.name : vname(j.channel.name)) + " is ready");
+      });
+    }).catch(function (er) { if (!$("chErr")) return; $("chErr").textContent = er.message; $("chGo").disabled = false; });
+  }
+  f.addEventListener("submit", go); $("chGo").onclick = go; enterSubmits(f, go);
+  if ($("chDel")) $("chDel").onclick = function () { deleteChannel(c); };
+  f.elements.name.focus();
+}
+function deleteChannel(c) {
+  var label = c.kind === "text" ? "#" + c.name : vname(c.name);
+  openDlg("DELETE CHANNEL",
+    "<p>Delete <b>" + esc(label) + "</b>" + (c.kind === "text" ? " and every message in it? Clips posted there are deleted too." : "? Anyone talking in it is disconnected.") +
+    " This can't be undone.</p>",
+    '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn danger" id="chDelGo">Delete</button>');
+  $("chDelGo").onclick = function () {
+    closeDlg();
+    api("DELETE", "/api/channels/" + c.id).then(function () { toast(label + " deleted"); loadChannels(); }).catch(function (er) { toast("Not deleted: " + er.message); });
+  };
+  $("chDelGo").focus();
+}
+function categoryDlg(cat) {
+  if (!cat && !canCreate) { toast("Only the host can make categories on this server"); return; }
+  openDlg(cat ? "RENAME CATEGORY" : "CREATE CATEGORY",
+    '<form id="catForm"><label class="fld">Category name<input class="in" name="name" maxlength="32" autocomplete="off" required value="' + esc(cat ? cat.name : "") + '"></label>' +
+    '<div class="gate-err" id="catErr"></div></form>',
+    (cat ? '<button class="btn danger" id="catDel">Delete</button>' : "") +
+    '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn accent" id="catGo">' + (cat ? "Save" : "Create") + "</button>");
+  var f = $("catForm");
+  function go(e) {
+    if (e) e.preventDefault();
+    $("catGo").disabled = true;
+    api(cat ? "PATCH" : "POST", cat ? "/api/categories/" + cat.id : "/api/categories", { name: f.elements.name.value })
+      .then(function () { closeDlg(); loadChannels(); })
+      .catch(function (er) { if (!$("catErr")) return; $("catErr").textContent = er.message; $("catGo").disabled = false; });
+  }
+  f.addEventListener("submit", go); $("catGo").onclick = go; enterSubmits(f, go);
+  if ($("catDel")) $("catDel").onclick = function () { deleteCategory(cat); };
+  f.elements.name.focus();
+}
+function deleteCategory(cat) {
+  openDlg("DELETE CATEGORY", "<p>Delete the category <b>" + esc(cat.name) + "</b>? Its channels and messages stay; they move out of the category.</p>",
+    '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn danger" id="catDelGo">Delete</button>');
+  $("catDelGo").onclick = function () { closeDlg(); api("DELETE", "/api/categories/" + cat.id).then(loadChannels).catch(function (er) { toast(er.message); }); };
+  $("catDelGo").focus();
+}
+
+/* ---- this server: name + icon (the host edits them) ---- */
+var iconURL = null;
+function applyServer(sv) {
+  var old = SERVER.icon;
+  SERVER = sv;
+  $("srvName").textContent = sv.name;
+  document.title = sv.name === "Disnuts" ? "Disnuts" : sv.name + " · Disnuts";
+  if (sv.icon !== old || iconURL === null) {
+    if (!sv.icon) { iconURL = ""; slRemember(); renderServers(); return; }
+    fetch("/api/server/icon?v=" + sv.icon, { credentials: "same-origin" }).then(function (r) { if (!r.ok) throw new Error(); return r.blob(); })
+      .then(function (b) { return new Promise(function (ok) { var fr = new FileReader(); fr.onload = function () { ok(fr.result); }; fr.readAsDataURL(b); }); })
+      .then(function (u) { iconURL = u; slRemember(); renderServers(); })
+      .catch(function () { iconURL = ""; slRemember(); renderServers(); });
+  } else { slRemember(); renderServers(); }
+}
+function serverDlg() {
+  if (!(ME && ME.is_admin)) return;
+  openDlg("SERVER SETTINGS",
+    '<form id="svForm"><div class="svicon-row"><div class="svicon big" id="svPrev">' + srvIconInner(iconURL, SERVER.name) + "</div>" +
+    '<div><button type="button" class="btn" id="svUp">Upload icon</button> <button type="button" class="btn" id="svRm"' + (SERVER.icon ? "" : " hidden") + '>Remove</button>' +
+    '<p class="snote">PNG, JPEG or WebP. It is made square and small before upload.</p></div><input type="file" id="svFile" accept="image/png,image/jpeg,image/webp" hidden></div>' +
+    '<label class="fld">Server name<input class="in" name="name" maxlength="40" autocomplete="off" required value="' + esc(SERVER.name) + '"></label>' +
+    '<label class="tgl"><input type="checkbox" name="mcc"' + (SERVER.members_can_create_channels ? " checked" : "") + "> Members can create channels and categories</label>" +
+    '<div class="gate-err" id="svErr"></div></form>',
+    '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn accent" id="svGo">Save</button>');
+  var f = $("svForm");
+  $("svUp").onclick = function () { $("svFile").click(); };
+  $("svFile").onchange = function () {
+    var file = this.files[0]; if (!file) return;
+    resizePhoto(file).then(function (blob) {
+      return fetch("/api/server/icon", { method: "PUT", credentials: "same-origin", body: blob }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || "upload failed"); return j; });
+      });
+    }).then(function (j) { iconURL = null; applyServer(j.server); $("svRm").hidden = false; $("svPrev").innerHTML = srvIconInner(URL.createObjectURL(file), SERVER.name); })
+      .catch(function (er) { $("svErr").textContent = er.message; });
+  };
+  $("svRm").onclick = function () { api("DELETE", "/api/server/icon").then(function (j) { applyServer(j.server); $("svRm").hidden = true; $("svPrev").innerHTML = srvIconInner("", SERVER.name); }).catch(function (er) { $("svErr").textContent = er.message; }); };
+  function go(e) {
+    if (e) e.preventDefault();
+    api("PUT", "/api/server", { name: f.elements.name.value, members_can_create_channels: f.elements.mcc.checked })
+      .then(function (j) { applyServer(j.server); closeDlg(); loadChannels(); toast("Server saved"); })
+      .catch(function (er) { $("svErr").textContent = er.message; });
+  }
+  f.addEventListener("submit", go); $("svGo").onclick = go; enterSubmits(f, go);
+  f.elements.name.focus();
+}
+$("srvBtn").addEventListener("click", serverDlg);
+
+/* ---- server list (left strip): servers you've joined, kept in this browser only. Each Disnuts
+   address is its own site, so the list travels along in the #fragment when you switch. ---- */
+var SL_KEY = "disnuts-servers";
+var URL_OK = /^https?:\/\/[^\s"'<>\/]+$/;
+function slLoad() {
+  try { var l = JSON.parse(localStorage.getItem(SL_KEY) || "[]"); return Array.isArray(l) ? l.filter(function (x) { return x && URL_OK.test(x.url || ""); }) : []; } catch (_) { return []; }
+}
+function slSave(l) { try { localStorage.setItem(SL_KEY, JSON.stringify(l.slice(0, 30))); } catch (_) {} }
+function slUpsert(l, e) {
+  for (var i = 0; i < l.length; i++) if (l[i].url === e.url) { l[i] = { url: e.url, name: e.name || l[i].name, icon: e.icon !== undefined ? e.icon : l[i].icon }; return l; }
+  l.push({ url: e.url, name: e.name || e.url.replace(/^https?:\/\//, ""), icon: e.icon || "" });
+  return l;
+}
+function slRemember() { slSave(slUpsert(slLoad(), { url: location.origin, name: SERVER.name, icon: iconURL || "" })); }
+function b64u(s) { return btoa(unescape(encodeURIComponent(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
+function unb64u(s) { s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return decodeURIComponent(escape(atob(s))); }
+function slMergeIn(enc) {
+  try {
+    var got = JSON.parse(unb64u(enc)), l = slLoad();
+    if (Array.isArray(got)) got.forEach(function (e) {
+      if (e && typeof e.url === "string" && URL_OK.test(e.url) && e.url !== location.origin)
+        slUpsert(l, { url: e.url, name: String(e.name || "").slice(0, 40), icon: /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(e.icon || "") ? e.icon : "" });
+    });
+    slSave(l);
+  } catch (_) {}
+}
+function slGo(url, extra) {
+  var l = slLoad(), pack = b64u(JSON.stringify(l));
+  if (pack.length > 200000) pack = b64u(JSON.stringify(l.map(function (e) { return { url: e.url, name: e.name }; })));
+  if (inVoice) leaveVoice(true);
+  location.href = url.replace(/\/+$/, "") + "/#sl=" + pack + (extra || "");
+}
+function srvIconInner(icon, name) {
+  return icon ? '<img src="' + esc(icon) + '" alt="">' : "<span>" + esc(String(name || "?").replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "?") + "</span>";
+}
+function renderServers() {
+  var l = slLoad(), here = location.origin, h = "";
+  if (!l.some(function (e) { return e.url === here; })) l.unshift({ url: here, name: SERVER.name, icon: iconURL || "" });
+  l.forEach(function (e) {
+    var on = e.url === here;
+    h += '<button class="svicon' + (on ? " on" : "") + '" data-sv="' + esc(e.url) + '" title="' + esc(on ? SERVER.name : e.name) + '" aria-label="' + esc(on ? SERVER.name : e.name) + (on ? ", this server" : "") + '"' + (on ? ' aria-current="true"' : "") + ">" + srvIconInner(on ? iconURL : e.icon, on ? SERVER.name : e.name) + "</button>";
+  });
+  h += '<button class="svicon add" id="svAdd" title="Add a server" aria-label="Add a server"><span>+</span></button>';
+  $("srvs").innerHTML = h;
+}
+$("srvs").addEventListener("click", function (e) {
+  var b = e.target.closest("button"); if (!b) return;
+  if (b.id === "svAdd") { addServerDlg(); return; }
+  if (b.dataset.sv && b.dataset.sv !== location.origin) slGo(b.dataset.sv);
+});
+$("srvs").addEventListener("contextmenu", function (e) {
+  var b = e.target.closest("[data-sv]"); if (!b || b.dataset.sv === location.origin) return;
+  e.preventDefault();
+  menuAt('<div class="pm-h">' + esc(b.title) + '</div><button class="pm-b" data-svgo="' + esc(b.dataset.sv) + '">Open</button><button class="pm-b danger" data-svrm="' + esc(b.dataset.sv) + '">Remove from list</button>', e.clientX, e.clientY);
+});
+$("pmenu").addEventListener("click", function (e) {
+  var b = e.target.closest("[data-svgo],[data-svrm]"); if (!b) return;
+  $("pmenu").hidden = true;
+  if (b.dataset.svgo) slGo(b.dataset.svgo);
+  else { slSave(slLoad().filter(function (x) { return x.url !== b.dataset.svrm; })); renderServers(); }
+});
+function addServerDlg() {
+  openDlg("ADD A SERVER",
+    '<div class="addsrv"><button class="btn big" id="asJoin">Join a server</button><button class="btn big" id="asHost">Host your own</button></div>' +
+    '<p class="snote">Join with an invite from a friend who hosts one. Hosting runs Disnuts on your own PC for your friends.</p>');
+  $("asJoin").onclick = joinServerDlg; $("asHost").onclick = hostOwnDlg; $("asJoin").focus();
+}
+function decodeDN1(code) {   // the text invite from `disnuts invite NAME` or an invite link: base64url(zlib(JSON))
+  var b = code.replace(/^DN1-/i, "").replace(/-/g, "+").replace(/_/g, "/"); while (b.length % 4) b += "=";
+  var bytes = Uint8Array.from(atob(b), function (ch) { return ch.charCodeAt(0); });
+  if (!window.DecompressionStream) return Promise.reject(new Error("old browser"));
+  return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))).text().then(JSON.parse);
+}
+function joinServerDlg() {
+  openDlg("JOIN A SERVER",
+    '<form id="jsForm"><label class="fld">Invite link or code<textarea class="in" name="inv" rows="3" autocomplete="off" spellcheck="false" required></textarea></label>' +
+    '<label class="fld" id="jsAddrF" hidden>Server address<input class="in" name="addr" autocomplete="off" spellcheck="false" placeholder="https://10.0.0.1:8765"></label>' +
+    '<div class="gate-err" id="jsErr"></div><div id="jsOut"></div></form>',
+    '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn accent" id="jsGo">Join</button>');
+  var f = $("jsForm");
+  f.elements.inv.addEventListener("input", function () { $("jsAddrF").hidden = !/^\s*[A-Z0-9]{4}(-?[A-Z0-9]{4}){1,3}\s*$/i.test(this.value); });
+  function go(e) {
+    if (e) e.preventDefault();
+    var t = f.elements.inv.value.replace(/\s+/g, ""), dn = t.match(/DN1-[A-Za-z0-9_-]+/i);
+    $("jsErr").textContent = "";
+    if (dn) {   // a private-network invite: the address is inside; the network key is for the Disnuts app
+      decodeDN1(dn[0]).then(function (c) {
+        var url = String(c.s || "").replace(/\/+$/, "");
+        if (!URL_OK.test(url)) throw new Error();
+        slSave(slUpsert(slLoad(), { url: url, name: "Invite from " + String(c.f || "a friend").slice(0, 24) }));
+        renderServers();
+        $("jsOut").innerHTML = "<p>Added to your server list. This invite also holds your private-network key for that server, which the Disnuts app sets up: close Disnuts, run <code>disnuts use-code</code> and paste the invite. Disnuts keeps one private-network connection at a time.</p>";
+        $("jsGo").hidden = true;
+      }).catch(function () { $("jsErr").textContent = "That invite is incomplete or damaged. Copy the whole thing again."; });
+      return;
+    }
+    var u = t.match(/^(https?:\/\/[^\/#?\s]+)(?:\/[^#]*)?(?:#(.*))?$/i);
+    if (u) {
+      var code = (u[2] || "").match(/(?:^|&)i=([^&]+)/);
+      slSave(slUpsert(slLoad(), { url: u[1] })); slGo(u[1], code ? "&i=" + code[1] : "");
+      return;
+    }
+    var addr = (f.elements.addr.value || "").trim().replace(/\/+$/, "");
+    if (!URL_OK.test(addr)) { $("jsAddrF").hidden = false; $("jsErr").textContent = "Add the server's address (ask the friend who invited you)."; return; }
+    slSave(slUpsert(slLoad(), { url: addr })); slGo(addr, "&i=" + encodeURIComponent(t.toUpperCase()));
+  }
+  f.addEventListener("submit", go); $("jsGo").onclick = go; enterSubmits(f, go);
+  f.elements.inv.focus();
+}
+function hostOwnDlg() {
+  openDlg("HOST YOUR OWN",
+    '<ol class="steps"><li>Download Disnuts and run it on the PC that will host (one that\'s usually on).</li>' +
+    "<li>Forward one port on your router (UDP 51820) to that PC.</li>" +
+    "<li>Run <code>disnuts invite NAME</code> for each friend and text them the code it prints, privately: it's their key.</li></ol>" +
+    '<p class="snote">Full setup steps: <a href="https://github.com/EDAWG69/disnuts#readme" target="_blank" rel="noopener noreferrer">the Disnuts README</a>.</p>',
+    '<a class="btn" href="https://github.com/EDAWG69/disnuts/releases/latest" target="_blank" rel="noopener noreferrer">Download Disnuts</a><span class="grow"></span><button class="btn" data-close="1">Done</button>', true);
+}
 
 function switchCh(k) {
   cur = k; unread[k] = false;
-  $("chName").textContent = "# " + k;
-  $("chTopic").textContent = TOPICS[k] || "";
-  $("input").placeholder = "Message #" + k;
+  setChHeader();
   renderRail();
   if (msgsBy[k]) renderMsgs(); else { $("msgs").innerHTML = '<div class="sys">loading…</div>'; fetchMessages(k, null); }
 }
@@ -446,7 +821,7 @@ function fetchMessages(ch, after) {
 }
 
 function onMessage(m) {
-  if (channelList.indexOf(m.channel) < 0) { channelList.push(m.channel); }
+  if (CHS.length && !chByName(m.channel)) loadChannels();   // made by someone else just now
   var list = msgsBy[m.channel];
   if (list) {
     if (list.some(function (x) { return x.id === m.id; })) return;
@@ -752,7 +1127,7 @@ var ACTIONS = [   // [id, label, default combo]. Every app shortcut lives here a
   ["mute", "Toggle mute", "Ctrl+Shift+KeyM"],
   ["deafen", "Toggle deafen", "Ctrl+Shift+KeyD"],
   ["share", "Start / stop screen share", "Ctrl+Shift+KeyS"],
-  ["joinVoice", "Join voice (Squad)", "Alt+KeyV"],
+  ["joinVoice", "Join voice", "Alt+KeyV"],
   ["leave", "Leave voice", "Alt+KeyL"],
   ["fullscreen", "Fullscreen the stream", "Ctrl+Shift+KeyF"],
   ["stats", "Show / hide connection stats", ""],
@@ -1137,6 +1512,9 @@ function gateTick() {   // all local: nothing measured is sent or saved
 
 function joinVoice() {
   if (inVoice) return;
+  var rooms = voiceRooms();
+  if (rooms.length && rooms.indexOf(vroom) < 0) vroom = rooms[0];
+  if (CHS.length && !rooms.length) { toast("This server has no voice channels yet"); return; }
   if (!window.isSecureContext || !navigator.mediaDevices) { toast("Voice needs HTTPS: open Disnuts at its https:// address"); return; }
   inVoice = true; micOn = true; vRetry = 0;
   audioCtx = audioCtx || new AudioContext();
@@ -1155,7 +1533,7 @@ function openVoiceSocket() {
   api("POST", "/api/hangout/session").then(function (j) {
     if (!inVoice) return;
     vsession = j.session;
-    var ws = vws = new WebSocket(wsBase() + "/hangout/ws?s=" + encodeURIComponent(vsession));
+    var ws = vws = new WebSocket(wsBase() + "/hangout/ws?s=" + encodeURIComponent(vsession) + "&room=" + encodeURIComponent(vroom));
     ws.onopen = function () { vLastMsg = Date.now(); };
     ws.onmessage = function (ev) { if (ws !== vws) return; vLastMsg = Date.now(); var m; try { m = JSON.parse(ev.data); } catch (_) { return; } onVoice(m); };
     ws.onclose = function () { if (ws !== vws) return; vws = null; if (inVoice) voiceLost("voice connection closed"); };
@@ -1194,13 +1572,15 @@ function leaveVoice(quiet) {
   micState = "idle"; setVoiceState("idle");
   $("dock").hidden = true; $("stage").classList.remove("show"); $("vTimer").textContent = "00:00";
   renderRail(); syncCtrls(); updateReadout(); renderMicWarn();
-  if (!quiet) { toast("Left Squad"); sfx("leave"); }
+  if (!quiet) { toast("Left " + vname(vroom)); sfx("leave"); }
 }
+function updateVoiceLabels() { var t = document.querySelector("#stage .bar .t"); if (t) t.textContent = vname(vroom); }
 function setVoiceState(st) {
   voiceState = st;
   $("dockT").textContent = st === "connected" ? "Voice connected" : st === "reconnecting" ? "Reconnecting voice…" : "Connecting…";
   $("dock").classList.toggle("recon", st === "reconnecting");
-  $("meState").textContent = st === "idle" ? "online" : st === "connected" ? "in Squad" : st === "reconnecting" ? "reconnecting" : "joining Squad";
+  $("meState").textContent = st === "idle" ? "online" : st === "connected" ? "in " + vname(vroom) : st === "reconnecting" ? "reconnecting" : "joining " + vname(vroom);
+  updateVoiceLabels();
 }
 
 /* ---------------------------------------------------------------- microphone */
@@ -1386,7 +1766,7 @@ function onVoice(msg) {
     var r = getPeer(msg.from); if (!r.pc) startPeer(r); onSignal(r, msg.data);
   } else if (msg.type === "error") {
     toast(msg.error); dbg("voice error: " + msg.error);
-    if (/full/.test(msg.error)) leaveVoice(true);
+    if (/full|gone|deleted/.test(msg.error)) leaveVoice(true);
   }
 }
 
@@ -1707,7 +2087,7 @@ function syncCtrls() {
   $("muteBtn").title = noMic ? "No microphone: click to ask again" : muted ? "Unmute" : "Mute";
   $("deafBtn").lastElementChild.textContent = deaf ? "Undeafen" : "Deafen";
   $("shareBtn").lastElementChild.textContent = screenStream ? "Stop" : "Share";
-  $("dockSub").textContent = "Squad · " + (screenStream ? "streaming " + qualityLabel() : S.inputMode === "ptt" ? "push to talk" : "voice");
+  $("dockSub").textContent = vname(vroom) + " · " + (screenStream ? "streaming " + qualityLabel() : S.inputMode === "ptt" ? "push to talk" : "voice");
   document.querySelectorAll("#sctrls .sc").forEach(function (b) {
     var src = $(b.dataset.proxy);
     b.innerHTML = src.querySelector(".ic").innerHTML;
@@ -2208,7 +2588,7 @@ function renderMembers() {
   var h = "";
   members.forEach(function (m) {
     var k = m.name.toLowerCase(), v = inV[k];
-    var st = v ? "in Squad" + (v.sharing ? " · sharing" : "") : on[k] ? "online" : "offline";
+    var st = v ? "in " + vname(peerRoom(v)) + (v.sharing ? " · sharing" : "") : on[k] ? "online" : "offline";
     if (m.is_admin) st += " · host";
     h += '<div class="mem"' + (on[k] || v ? "" : ' style="opacity:.55"') + '>' + avHTML(m.name) + '<div><div class="n">' + esc(m.name) +
       (m.name === ME.name ? " (you)" : "") + '</div><div class="s">' + esc(st) + "</div></div></div>";
@@ -2219,7 +2599,7 @@ function renderMembers() {
 function updateReadout() {
   $("roPing").textContent = rtt == null ? "-" : rtt; $("roPing2").textContent = rtt == null ? "-" : rtt;
   $("roOnline").textContent = online.length + " / " + members.length;
-  $("roVoice").textContent = !inVoice ? (voiceRoster.length ? voiceRoster.length + " in Squad" : "idle") :
+  $("roVoice").textContent = !inVoice ? (voiceRoster.length ? voiceRoster.length + " in voice" : "idle") :
     (screenStream ? "you're live · " + qualityLabel() : "in call · " + (peers.size + 1));
   $("clipCount").textContent = clipsTotal.n + " · " + fmtSize(clipsTotal.bytes);
 }

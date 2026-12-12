@@ -630,3 +630,55 @@ svg{display:block}
 .lbl-plain{font-size:12px;color:var(--text2);margin-top:4px}
 .srow.warn .st{color:var(--accent)}
 
+
+/* ---- server list strip + channel management ---- */
+.app{grid-template-columns:56px 248px 1fr 232px}
+.srvs{background:var(--deep);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px 0;overflow:auto;min-height:0}
+.svicon{position:relative;width:38px;height:38px;flex:none;display:flex;align-items:center;justify-content:center;border:1px solid var(--line2);background:var(--bg2);color:var(--text2);font:700 12px/1 var(--mono);letter-spacing:.04em;cursor:pointer;padding:0;overflow:hidden}
+.svicon img{width:100%;height:100%;object-fit:cover;display:block}
+.svicon:hover,.svicon:focus-visible{border-color:var(--accent);color:var(--text)}
+.svicon.on{border-color:var(--accent);outline:2px solid var(--accent);outline-offset:2px}
+.svicon.add{border-style:dashed;font-size:18px;color:var(--muted)}
+.svicon.big{width:64px;height:64px;font-size:18px;cursor:default}
+.svicon-row{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+#srvName{text-transform:uppercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px;display:inline-block;vertical-align:bottom}
+.srv-set{width:22px;height:22px;display:flex;align-items:center;justify-content:center;color:var(--muted);border:1px solid transparent;background:none;margin-left:auto;margin-right:6px}
+.srv-set svg{width:14px;height:14px}
+.srv-set:hover,.srv-set:focus-visible{color:var(--text);border-color:var(--line2)}
+.srv-set[hidden]{display:none}
+.grp{align-items:center}
+.gbtns{display:flex;gap:2px}
+.gadd{width:18px;height:18px;display:flex;align-items:center;justify-content:center;border:1px solid transparent;background:none;color:var(--muted);font:14px/1 var(--mono);padding:0;cursor:pointer}
+.gadd:hover,.gadd:focus-visible{color:var(--text);border-color:var(--line2);background:var(--bg2)}
+.grp.cat{padding-top:14px}
+.chw{position:relative;display:flex;align-items:center}
+.chw .ch{flex:1;min-width:0}
+.chw .ch .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chm{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:20px;height:20px;display:none;align-items:center;justify-content:center;border:1px solid var(--line2);background:var(--bg1);color:var(--text2);font:13px/1 var(--mono);padding:0;cursor:pointer}
+.chw:hover .chm,.chw:focus-within .chm,.chm:focus-visible{display:flex}
+.chm:hover{color:var(--text);border-color:var(--accent)}
+@media (hover:none){ .chm{display:flex} }
+.pm-b.danger{color:var(--warn)}
+.kindpick{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.kindpick label{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border:1px solid var(--line2);background:var(--bg2);cursor:pointer;font-size:12px;color:var(--muted)}
+.kindpick label:has(input:checked){border-color:var(--accent)}
+.kindpick input{margin-top:2px;accent-color:var(--accent)}
+.kindpick b{display:block;color:var(--text);font:600 13px/1.3 var(--sans);margin-bottom:2px}
+#chForm,#catForm,#svForm,#jsForm{display:flex;flex-direction:column;gap:10px}
+.dlg select.in{height:34px;padding:0 8px;background:var(--bg0);border:1px solid var(--line2);color:var(--text);font:14px/1 var(--mono);text-transform:none;letter-spacing:0}
+.dlg textarea.in{padding:8px 10px;background:var(--bg0);border:1px solid var(--line2);color:var(--text);font:13px/1.35 var(--mono);text-transform:none;letter-spacing:0;resize:vertical;word-break:break-all}
+.dlg .fld[hidden]{display:none}
+.tgl{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text)}
+.tgl input{accent-color:var(--accent)}
+.addsrv{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+.addsrv .btn{height:54px;justify-content:center;font-size:13px}
+.steps{margin:0 0 10px 18px;padding:0;display:flex;flex-direction:column;gap:8px;font-size:13px}
+.dlg .ft a.btn{text-decoration:none}
+[data-theme="hotlunch"] .srvs{--bg2:#e7e0cd; --line2:#8f846c; --text:#22201b; --text2:#34302a; --muted:#4f493d; background:#bfb59b;border-right-color:#8f846c}
+@media (max-width:1080px){ .app{grid-template-columns:56px 240px 1fr} }
+@media (max-width:760px){
+  .app{grid-template-columns:1fr}
+  .srvs{position:fixed;top:40px;left:0;bottom:0;width:56px;z-index:41;transform:translateX(-101%);transition:transform .16s ease-out}
+  .app.nav .srvs{transform:none}
+  .rail{left:56px;width:min(280px,calc(86vw - 56px))}
+}
