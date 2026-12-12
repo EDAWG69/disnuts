@@ -623,8 +623,16 @@ class DB:
         self.conn.execute("INSERT INTO server_settings(key, value) VALUES (?,?) "
                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
 
-    def messages(self, channel: str, limit: int = 50, after: int | None = None) -> list[dict]:
+    def messages(self, channel: str, limit: int = 50, after: int | None = None,
+                 before: int | None = None) -> list[dict]:
+        """Newest `limit` messages; after=ID: the ones after it (catch-up); before=ID: the page older
+        than it (the app loads those on scroll instead of keeping a whole channel in memory)."""
         limit = max(1, min(int(limit), 500))
+        if before is not None:
+            rows = self.conn.execute(
+                "SELECT * FROM messages WHERE channel=? AND id<? ORDER BY id DESC LIMIT ?", (channel, before, limit)
+            ).fetchall()
+            return [dict(r) for r in reversed(rows)]
         if after is not None:
             rows = self.conn.execute(
                 "SELECT * FROM messages WHERE channel=? AND id>? ORDER BY id LIMIT ?", (channel, after, limit)

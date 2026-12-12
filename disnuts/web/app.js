@@ -717,7 +717,7 @@ function slGo(url, extra) {
   location.href = url.replace(/\/+$/, "") + "/#sl=" + pack + (extra || "");
 }
 function srvIconInner(icon, name) {
-  return icon ? '<img src="' + esc(icon) + '" alt="">' : "<span>" + esc(String(name || "?").replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "?") + "</span>";
+  return icon ? '<img src="' + esc(icon) + '" alt="" loading="lazy" decoding="async">' : "<span>" + esc(String(name || "?").replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "?") + "</span>";
 }
 function renderServers() {
   var l = slLoad(), here = location.origin, h = "";
@@ -809,6 +809,28 @@ function switchCh(k) {
   if (msgsBy[k]) renderMsgs(); else { $("msgs").innerHTML = '<div class="sys">loading…</div>'; fetchMessages(k, null); }
 }
 
+var olderLoading = false, noOlder = {};
+function trimHistory(ch) {   // keep the newest S.perf.history messages of a channel in memory
+  var l = msgsBy[ch], cap = Math.max(50, S.perf.history | 0); if (!l || l.length <= cap + 50) return;
+  var el = $("msgs");
+  if (ch === cur && el.scrollHeight - el.scrollTop - el.clientHeight > 120) return;   // reading older messages: trim later
+  msgsBy[ch] = Lean.capHistory(l, cap); delete noOlder[ch];
+  if (ch === cur) renderMsgs();
+}
+function loadOlder() {
+  var l = msgsBy[cur]; if (olderLoading || !l || !l.length || noOlder[cur]) return;
+  olderLoading = true; var ch = cur, el = $("msgs");
+  api("GET", "/api/messages?channel=" + encodeURIComponent(ch) + "&limit=100&before=" + l[0].id).then(function (j) {
+    if (j.messages.length < 100) noOlder[ch] = true;
+    var list = msgsBy[ch]; if (!list || !j.messages.length) return;
+    var have = {}; list.forEach(function (m) { have[m.id] = 1; });
+    msgsBy[ch] = j.messages.filter(function (m) { return !have[m.id]; }).concat(list);
+    if (ch !== cur) return;
+    var fromBottom = el.scrollHeight - el.scrollTop;
+    renderMsgs(true); el.scrollTop = el.scrollHeight - fromBottom;
+  }).catch(function () {}).then(function () { olderLoading = false; });
+}
+$("msgs").addEventListener("scroll", function () { if (this.scrollTop < 80) loadOlder(); }, { passive: true });
 function fetchMessages(ch, after) {
   var q = "/api/messages?channel=" + encodeURIComponent(ch) + "&limit=" + (after ? 500 : 200) + (after ? "&after=" + after : "");
   return api("GET", q).then(function (j) {
@@ -827,6 +849,7 @@ function onMessage(m) {
     if (list.some(function (x) { return x.id === m.id; })) return;
     list.push(m);
   }
+  if (list && m.channel !== cur) trimHistory(m.channel);
   if (m.kind === "clip") loadClipsSummary();
   if (pendingSent && mine(m) && m.channel === pendingSent.channel && m.text === pendingSent.text) pendingSent = null;
   if (ME && m.user !== ME.name) {
@@ -835,7 +858,7 @@ function onMessage(m) {
     if (away) sfx(mention ? "mention" : "message");
   }
   if (m.channel === cur) {
-    if (list) appendMsg(m); else fetchMessages(cur, null);
+    if (list) { appendMsg(m); trimHistory(cur); } else fetchMessages(cur, null);
   } else { unread[m.channel] = true; }
   renderRail();
   if (document.hidden && m.user !== ME.name) document.title = "(new) Disnuts";
@@ -850,7 +873,7 @@ var VIDEO_EXT = /\.(mp4|m4v|webm|mov|ogv|ogg)$/i, IMG_EXT = /\.(png|jpe?g|gif|we
 function clipHTML(c) {
   var src = "/api/clips/" + encodeURIComponent(c.id), media = "";
   if (VIDEO_EXT.test(c.name)) media = '<video controls preload="none" playsinline src="' + src + '?inline=1"></video>';
-  else if (IMG_EXT.test(c.name)) media = '<img alt="" style="display:block;max-width:100%;max-height:300px" src="' + src + '?inline=1">';
+  else if (IMG_EXT.test(c.name)) media = '<img alt="" loading="lazy" decoding="async" style="display:block;max-width:100%;max-height:300px" src="' + src + '?inline=1">';
   else if (AUDIO_EXT.test(c.name)) media = '<audio controls preload="none" style="width:100%" src="' + src + '?inline=1"></audio>';
   return '<div class="clip" data-clip="' + esc(c.id) + '">' + media +
     '<div class="meta"><span class="fn" title="' + esc(c.name) + '">' + esc(c.name) + '</span><span class="sz">' + esc(c.size) + "</span>" +
@@ -871,14 +894,14 @@ function rerenderMsgs() {   // re-draw without jumping (edits, deletes)
   renderMsgs();
   if (!near) el.scrollTop = top;
 }
-function renderMsgs() {
-  var list = msgsBy[cur] || [], h = '<div class="sys">Start of <b>#' + esc(cur) + "</b> · private server</div>";
+function renderMsgs(keepScroll) {
+  var list = msgsBy[cur] || [], h = noOlder[cur] || list.length < 200 ? '<div class="sys">Start of <b>#' + esc(cur) + "</b> · private server</div>" : '<div class="sys">Scroll up for older messages</div>';
   list.forEach(function (m, i) { h += msgHTML(m, list[i - 1]); });
   var keep = Array.prototype.slice.call($("msgs").querySelectorAll(".upl-wrap"));
   $("msgs").innerHTML = h;
   keep.forEach(function (u) { if (u.dataset.ch === cur) $("msgs").appendChild(u); });
   $("chCount").textContent = list.length + " msgs";
-  scrollEnd(true);
+  if (!keepScroll) scrollEnd(true);
 }
 function appendMsg(m) {
   var list = msgsBy[cur], el = $("msgs");
@@ -1149,17 +1172,68 @@ var SFX_EVENTS = [
   ["disconnected", "Disconnected", true], ["reconnected", "Reconnected", true],
   ["pttPress", "Push-to-talk press", false], ["pttRelease", "Push-to-talk release", false]
 ];
+/* LEAN:BEGIN  Pure rules for staying light while people game (no DOM; tests/test_lean.py runs this block in node).
+   Disnuts runs next to games, so: nothing heavy starts by itself, the background does almost nothing,
+   and streams are only decoded at full quality while someone is actually looking at them. */
+var Lean = (function () {
+  var BG_MIN_MS = 1000;
+  // A window counts as "in the background" when it's minimised/hidden OR just unfocused (the game has focus).
+  // Only focus and visibility are used: Disnuts never looks at other processes to guess that a game runs.
+  function isBackground(hidden, focused) { return !!hidden || !focused; }
+  // What a watcher asks a sharer to send it: "full", "preview" (small, 5 fps) or "off" (nothing to decode).
+  function screenWant(o) {
+    if (!o.selected) return "off";
+    if (o.background && !o.pinned) return "off";
+    return o.open ? "full" : "preview";
+  }
+  // Encoder settings a sharer uses for one watcher. q = { h, fps, bitrate } of the share.
+  function encodingFor(want, q) {
+    if (want === "off") return { active: false };
+    if (want === "preview") return { active: true, maxFramerate: 5, scaleResolutionDownBy: Math.max(1, Math.round((q.h || 1080) / 270)), maxBitrate: 250000 };
+    return { active: true, maxFramerate: q.fps, scaleResolutionDownBy: 1, maxBitrate: q.bitrate };
+  }
+  // Timers that keep running in the background wake at most once a second.
+  function timerMs(ms, background) { return background ? Math.max(BG_MIN_MS, ms) : ms; }
+  // Keep only the newest `max` messages of a channel in memory; older pages load again on scroll.
+  function capHistory(list, max) { return list.length > max ? list.slice(list.length - max) : list; }
+  // Settings saved by older versions: move values that were still at the old defaults to the lean ones.
+  function migrate(s) {
+    if (!s || (s.v || 1) >= 2) return s;
+    if (s.adv) {
+      if (s.adv.opusBitrate === 64) s.adv.opusBitrate = 48;   // plenty for mono voice
+      if (s.adv.dtx === false) s.adv.dtx = true;              // send (almost) nothing during silence
+    }
+    s.v = 2;
+    return s;
+  }
+  // Order video codecs so the one the GPU encodes (H.264, packetization-mode 1) comes first, when there is one.
+  function preferH264(codecs) {
+    function score(c) {
+      var m = (c.mimeType || "").toLowerCase();
+      if (m !== "video/h264") return 0;
+      return /packetization-mode=1/.test(c.sdpFmtpLine || "") ? 2 : 1;
+    }
+    return codecs.map(function (c, i) { return { c: c, i: i, s: score(c) }; })
+      .sort(function (a, b) { return b.s - a.s || a.i - b.i; }).map(function (x) { return x.c; });
+  }
+  return { isBackground: isBackground, screenWant: screenWant, encodingFor: encodingFor, timerMs: timerMs,
+           capHistory: capHistory, migrate: migrate, preferH264: preferH264, BG_MIN_MS: BG_MIN_MS };
+})();
+/* LEAN:END */
+
 var DEFAULTS = {
-  v: 1,
+  v: 2,
   inputDevice: "", outputDevice: "",
   inputMode: "vad", vadLevel: 0.04, pttRelease: 200,
   echoCancellation: true, noiseSuppression: true, autoGainControl: true,
   outVolume: 1, volumes: {}, mutes: {},
   sounds: { pack: "clean", volume: 0.5, events: {} },
   keybinds: {},
-  adv: { opusBitrate: 64, stereo: false, fec: true, dtx: false, ptime: 20, vadHold: 350, vadRelease: 180,
+  adv: { opusBitrate: 48, stereo: false, fec: true, dtx: true, ptime: 20, vadHold: 350, vadRelease: 180,
          shareRes: "1080", shareFps: 30, shareBitrate: 8000, codec: "auto", contentHint: "motion",
-         iceFilter: "all", statsOverlay: false }
+         iceFilter: "all", statsOverlay: false },
+  // Performance: open streams at full quality only on a click; pause them when Disnuts is in the background.
+  perf: { autoOpen: false, keepPlaying: false, history: 300 }
 };
 ACTIONS.forEach(function (a) { DEFAULTS.keybinds[a[0]] = a[2]; });
 SFX_EVENTS.forEach(function (e) { DEFAULTS.sounds.events[e[0]] = e[2]; });
@@ -1204,10 +1278,10 @@ function saveSettings() {
 }
 function loadSettings() {
   var local = null; try { local = JSON.parse(localStorage.getItem(settingsKey()) || "null"); } catch (_) {}
-  if (local) S = mergeSettings(DEFAULTS, local);
+  if (local) S = mergeSettings(DEFAULTS, Lean.migrate(local));
   applySettings();
   return api("GET", "/api/settings").then(function (j) {
-    if (j.settings) { S = mergeSettings(DEFAULTS, j.settings); try { localStorage.setItem(settingsKey(), JSON.stringify(S)); } catch (_) {} settingsSynced = true; }
+    if (j.settings) { var old = (j.settings.v || 1) < 2; S = mergeSettings(DEFAULTS, Lean.migrate(j.settings)); if (old) saveSettings(); try { localStorage.setItem(settingsKey(), JSON.stringify(S)); } catch (_) {} settingsSynced = true; }
     else saveSettings();   // first time on this server: upload what we have
     applySettings();
   }).catch(function (e) { dbg("settings: using the local copy (" + e.message + ")"); });
@@ -1229,7 +1303,8 @@ function onSettingChanged(path) {
   if (path === "outputDevice" || path === "outVolume" || path.indexOf("volumes") === 0 || path.indexOf("mutes") === 0) { applyAllPeerAudio(); applySfxSink(); if (micTest) micTest.el.volume = Math.min(1, S.outVolume); }
   if (path.indexOf("adv.share") === 0) syncQualitySelect();
   if (path === "adv.opusBitrate") peers.forEach(tuneSenders);
-  if (path === "adv.statsOverlay") renderTiles();
+  if (path === "adv.statsOverlay" || path === "perf.autoOpen" || path === "perf.keepPlaying") renderTiles();
+  if (path === "perf.history") trimHistory(cur);
   if (path === "inputMode" || path.indexOf("keybinds") === 0 || path === "vadLevel") {
     try { localStorage.setItem("disnuts-gate", S.vadLevel); } catch (_) {}
     applySettings();
@@ -1454,6 +1529,32 @@ function sfx(ev, force) {
   } catch (e) { dbg("sound failed: " + e.message); }
 }
 
+/* ================================================================ BACKGROUND MODE
+   Disnuts runs next to games. While the game has focus (or Disnuts is minimised) the app keeps only
+   voice and notifications going: no CSS/JS animation, no sub-second UI timers, no layout work, and
+   streams are paused unless pinned. Only focus and visibility decide this, never other processes.
+   RULE (crash safety): nothing heavy ever starts on load, focus or restore. Coming back to the window only
+   redraws what changed. Any future 3D scene / WebGL / big canvas must start from an explicit click, stop
+   in the background, and handle "webglcontextlost". tests/test_lean.py fails if app.js gets WebGL or a
+   self-starting animation loop. */
+var bgNow = Lean.isBackground(document.hidden, document.hasFocus());
+document.documentElement.classList.toggle("bg", bgNow);
+var fgTimers = [];   // UI-only timers: they simply stop in the background
+function fgEvery(ms, fn) { var t = { fn: fn, ms: ms, id: 0 }; fgTimers.push(t); if (!bgNow) t.id = setInterval(fn, ms); return t; }
+function onBackgroundChange() {
+  var bg = Lean.isBackground(document.hidden, document.hasFocus());
+  if (bg === bgNow) return;
+  bgNow = bg;
+  document.documentElement.classList.toggle("bg", bg);
+  fgTimers.forEach(function (t) { clearInterval(t.id); t.id = 0; if (!bg) t.id = setInterval(t.fn, t.ms); });
+  dbg(bg ? "in the background: animations, UI timers and unpinned streams paused" : "back in front");
+  onBgVoice(bg);
+  if (!bg) wall.kick();
+}
+document.addEventListener("visibilitychange", onBackgroundChange);
+window.addEventListener("focus", onBackgroundChange);
+window.addEventListener("blur", onBackgroundChange);
+
 /* ================================================================ VOICE + SCREEN SHARE
    WebRTC mesh straight between browsers over the private network, signaling via /hangout/ws.
    What we send is always the same track: the output of a small Web Audio graph
@@ -1462,7 +1563,10 @@ function sfx(ev, force) {
 var QUALITY = {
   "720p30":  { res: "720",  fps: 30, bitrate: 4000 },
   "1080p30": { res: "1080", fps: 30, bitrate: 8000 },
-  "1080p60": { res: "1080", fps: 60, bitrate: 12000 }
+  "1080p60": { res: "1080", fps: 60, bitrate: 12000 },
+  // Game share: 1080p30, "motion" hint (keeps the frame rate, drops sharpness first), a lower ceiling the
+  // connection adapts under, encoded on the graphics card (H.264) when it can.
+  "game":    { res: "1080", fps: 30, bitrate: 6000, hint: "motion" }
 };
 var RES = { "720": [1280, 720], "1080": [1920, 1080], "1440": [2560, 1440], "native": null };
 var inVoice = false, vws = null, vsession = null, myId = null, voiceState = "idle";
@@ -1474,6 +1578,36 @@ var vRetry = 0, vRetryTimer = null, vLastMsg = 0;
 var screenVideo = document.createElement("video");
 screenVideo.autoplay = true; screenVideo.playsInline = true; screenVideo.muted = true;
 screenVideo.addEventListener("dblclick", fullscreen);
+// Streams: shown small (5 fps preview) until opened; opened = full quality; pinned = keeps playing in the background.
+var streamOpen = {}, streamPinned = {}, streamClosed = {}, videoRetry = 0, videoRetryT = null, hwH264 = null;
+// A decoder or GPU hiccup must never take the app down: keep a still of the last frame, retry quietly.
+screenVideo.addEventListener("error", function () {
+  dbg("stream video error: " + (screenVideo.error ? screenVideo.error.message || screenVideo.error.code : "?") + "; retrying");
+  keepStill(); screenVideo.srcObject = null;
+  clearTimeout(videoRetryT);
+  videoRetryT = setTimeout(function () { renderTiles(); }, Math.min(15000, 1000 * Math.pow(2, videoRetry++)));
+});
+screenVideo.addEventListener("playing", function () { videoRetry = 0; var t = $("screenTile"); if (t) t.classList.remove("still"); });
+function keepStill() {   // one small frame (320 px wide) as the tile's background while video is paused or retrying
+  var t = $("screenTile"); if (!t || !screenVideo.videoWidth) return;
+  try {
+    var c = document.createElement("canvas"); c.width = 320; c.height = Math.round(320 * screenVideo.videoHeight / screenVideo.videoWidth);
+    c.getContext("2d").drawImage(screenVideo, 0, 0, c.width, c.height);
+    t.style.backgroundImage = "url(" + c.toDataURL("image/jpeg", 0.6) + ")"; t.classList.add("still");
+    lastStill = t.style.backgroundImage;
+  } catch (_) {}
+}
+var lastStill = "";
+if (navigator.mediaCapabilities && navigator.mediaCapabilities.encodingInfo) {   // does the graphics card encode H.264 here?
+  navigator.mediaCapabilities.encodingInfo({ type: "webrtc", video: { contentType: "video/H264", width: 1920, height: 1080, framerate: 30, bitrate: 6000000 } })
+    .then(function (r) { hwH264 = !!(r.supported && r.powerEfficient); }, function () { hwH264 = false; });
+}
+function onBgVoice(bg) {
+  peers.forEach(function (rec) { rec.analysers.forEach(function (a) { try { if (bg) a.src.disconnect(); else a.src.connect(a.an); } catch (_) {} }); });
+  if (bg && !streamKeepsPlaying()) keepStill();
+  if (inVoice) renderTiles();
+}
+function streamKeepsPlaying() { return S.perf.keepPlaying || !!streamPinned[watchingId]; }
 
 var vbuf = new Uint8Array(512);
 function level(an) { an.getByteTimeDomainData(vbuf); var s = 0; for (var i = 0; i < vbuf.length; i++) { var x = (vbuf[i] - 128) / 128; s += x * x; } return Math.sqrt(s / vbuf.length); }
@@ -1487,12 +1621,16 @@ function buildSendGraph() {
   gateGain = audioCtx.createGain(); gateGain.gain.value = 0; gateGain.connect(sendDest);
   micAn = audioCtx.createAnalyser(); micAn.fftSize = 512;
   sendStream = sendDest.stream;
-  gateTimer = setInterval(gateTick, 20);
 }
+function startGate() { if (!gateTimer) gateTimer = setInterval(gateTick, 20); }
+function stopGate() { clearInterval(gateTimer); gateTimer = null; lastLevel = 0; }
 function gateTick() {   // all local: nothing measured is sent or saved
-  var now = performance.now(), lvl = micSrc ? level(micAn) : 0, want = false;
+  // Muted, deafened or no mic: no audio analysis at all. Push to talk in the background (the key only
+  // works in this window): nothing to measure either, the gate just stays shut.
+  var now = performance.now(), live = inVoice && micSrc && micOn && !deaf, want = false;
+  var lvl = live && (S.inputMode === "vad" || !bgNow) ? level(micAn) : 0;
   lastLevel = lvl;
-  if (inVoice && micSrc && micOn && !deaf) {
+  if (live) {
     if (S.inputMode === "ptt") want = pttActive;
     else { if (lvl > S.vadLevel) lastLoud = now; want = S.vadLevel <= 0 || now - lastLoud < S.adv.vadHold; }
   }
@@ -1519,7 +1657,7 @@ function joinVoice() {
   inVoice = true; micOn = true; vRetry = 0;
   audioCtx = audioCtx || new AudioContext();
   audioCtx.resume().catch(function () {});
-  buildSendGraph();
+  buildSendGraph(); startGate();
   $("dock").hidden = false; $("stage").classList.add("show");
   setVoiceState("connecting");
   renderRail(); renderTiles(); syncCtrls();
@@ -1566,9 +1704,11 @@ function leaveVoice(quiet) {
   var s = vws; vws = null; if (s && s.readyState <= 1) s.close();
   stopShare(true);
   Array.from(peers.keys()).forEach(dropPeer);
-  stopMic(); micReq++;
+  stopMic(); micReq++; stopGate();
+  if (gateGain) { gateGain.gain.value = 0; gateOpen = false; }
   clearInterval(clockTimer); clockTimer = null; voiceStart = 0;
-  myId = null; watchingId = null; pttActive = false; quietHint = false;
+  myId = null; watchingId = null; pttActive = false; quietHint = false; streamOpen = {}; streamPinned = {}; streamClosed = {};
+  screenVideo.srcObject = null;
   micState = "idle"; setVoiceState("idle");
   $("dock").hidden = true; $("stage").classList.remove("show"); $("vTimer").textContent = "00:00";
   renderRail(); syncCtrls(); updateReadout(); renderMicWarn();
@@ -1633,6 +1773,7 @@ function attachMic(raw) {
   micSrc = audioCtx.createMediaStreamSource(raw);
   micSrc.connect(micAn); micSrc.connect(gateGain);
   micAttachedAt = performance.now(); gateEverOpened = false; quietPeak = 0;
+  syncMicEnabled();
   raw.getAudioTracks().forEach(function (t) {
     t.addEventListener("ended", function () {
       if (rawMic !== raw || !inVoice) return;
@@ -1640,6 +1781,9 @@ function attachMic(raw) {
       stopMic(); setMic("nodevice", "Your microphone was unplugged or switched off.");
     });
   });
+}
+function syncMicEnabled() {   // muted or deafened: the mic track is switched off, so nothing is processed or sent
+  if (rawMic) rawMic.getAudioTracks().forEach(function (t) { t.enabled = micOn && !deaf; });
 }
 function stopMic() {
   if (micSrc) { try { micSrc.disconnect(); } catch (_) {} }
@@ -1748,7 +1892,7 @@ function onVoice(msg) {
     myId = msg.id; vRetry = 0;
     setVoiceState("connected");
     if (!voiceStart) voiceStart = Date.now();
-    if (!clockTimer) clockTimer = setInterval(function () { $("vTimer").textContent = ("0" + fmtDur((Date.now() - voiceStart) / 1000)).slice(-5); }, 1000);
+    if (!clockTimer) clockTimer = setInterval(function () { if (bgNow) return; $("vTimer").textContent = ("0" + fmtDur((Date.now() - voiceStart) / 1000)).slice(-5); }, 1000);
     sfx(again ? "reconnected" : "join");
     dbg("voice " + (again ? "reconnected" : "connected") + ", " + msg.peers.length + " here");
     sendState();
@@ -1759,7 +1903,7 @@ function onVoice(msg) {
   else if (msg.type === "state") {
     var rec = getPeer(msg.peer.id, msg.peer), was = !!rec.info.sharing;
     Object.assign(rec.info, msg.peer);
-    if (!was && rec.info.sharing) sfx("streamStart");
+    if (!was && rec.info.sharing) { sfx("streamStart"); delete streamClosed[rec.id]; delete streamOpen[rec.id]; }
     if (!rec.info.sharing && watchingId === rec.id) watchingId = null;
     renderTiles();
   } else if (msg.type === "signal") {
@@ -1845,6 +1989,8 @@ function onSignal(rec, d) {
     }).catch(function (e) { dbg("signal failed: " + e.message); });
   } else if (d.candidate !== undefined) {
     pc.addIceCandidate(d.candidate).catch(function (e) { if (!rec.ignoreOffer) dbg("candidate failed: " + e.message); });
+  } else if (d.screenWant === "full" || d.screenWant === "preview" || d.screenWant === "off") {
+    rec.screenWant = d.screenWant; applyScreenWant(rec);
   }
 }
 function volOf(name) { var v = S.volumes[nameKey(name)]; return typeof v === "number" ? v : 1; }
@@ -1867,19 +2013,30 @@ function onTrack(rec, e) {
     el.play().catch(function () { checkAudioUnlocked(); });
     if (audioCtx) {
       var src = audioCtx.createMediaStreamSource(new MediaStream([e.track]));
-      var an = audioCtx.createAnalyser(); an.fftSize = 512; src.connect(an);
-      rec.analysers.set(e.track.id, { an: an, streamId: stream.id, track: e.track });
+      var an = audioCtx.createAnalyser(); an.fftSize = 512;
+      if (!bgNow) src.connect(an);   // speaking rings only; unhooked in the background
+      rec.analysers.set(e.track.id, { an: an, src: src, streamId: stream.id, track: e.track });
     }
-    e.track.addEventListener("ended", function () { el.remove(); rec.audioEls.delete(e.track.id); rec.analysers.delete(e.track.id); });
+    e.track.addEventListener("ended", function () {
+      el.srcObject = null; el.remove(); rec.audioEls.delete(e.track.id);
+      var a = rec.analysers.get(e.track.id); if (a) { try { a.src.disconnect(); } catch (_) {} }
+      rec.analysers.delete(e.track.id);
+    });
   }
-  stream.onremovetrack = renderTiles;
+  e.track.addEventListener("ended", function () { dropDeadStream(rec, stream); });
+  stream.onremovetrack = function () { dropDeadStream(rec, stream); renderTiles(); };
   e.track.onunmute = renderTiles;
   renderTiles();
+}
+function dropDeadStream(rec, stream) {   // a closed stream is let go, not kept in memory
+  if (!stream.getTracks().some(function (t) { return t.readyState === "live"; })) rec.streams.delete(stream.id);
 }
 function dropPeer(id) {
   var rec = peers.get(id); if (!rec) return;
   if (rec.pc) rec.pc.close();
-  rec.audioEls.forEach(function (el) { el.remove(); });
+  rec.audioEls.forEach(function (el) { el.srcObject = null; el.remove(); });
+  rec.analysers.forEach(function (a) { try { a.src.disconnect(); } catch (_) {} });
+  rec.streams.clear(); rec.analysers.clear(); rec.audioEls.clear();
   peers.delete(id);
   if (watchingId === id) watchingId = null;
 }
@@ -1892,13 +2049,15 @@ function shareQuality() {
 function qualityLabel() { var a = S.adv; return (a.shareRes === "native" ? "native" : a.shareRes + "p") + " " + a.shareFps; }
 function syncQualitySelect() {
   var a = S.adv, sel = $("quality"), match = "custom";
-  Object.keys(QUALITY).forEach(function (k) { var q = QUALITY[k]; if (q.res === a.shareRes && q.fps === a.shareFps && q.bitrate === a.shareBitrate) match = k; });
+  Object.keys(QUALITY).forEach(function (k) { var q = QUALITY[k]; if (q.res === a.shareRes && q.fps === a.shareFps && q.bitrate === a.shareBitrate && (!q.hint || q.hint === a.contentHint)) match = k; });
   sel.querySelector("[value=custom]").hidden = match !== "custom";
   sel.value = match;
 }
 $("quality").addEventListener("change", function () {
   var q = QUALITY[this.value]; if (!q) return;
-  S.adv.shareRes = q.res; S.adv.shareFps = q.fps; S.adv.shareBitrate = q.bitrate; saveSettings(); syncQualitySelect();
+  S.adv.shareRes = q.res; S.adv.shareFps = q.fps; S.adv.shareBitrate = q.bitrate;
+  if (q.hint) S.adv.contentHint = q.hint;
+  saveSettings(); syncQualitySelect();
 });
 function share() {
   if (screenStream) { stopShare(); return; }
@@ -1928,11 +2087,15 @@ function addScreenTo(rec) {
     var enc = t.kind === "video" ? [{ maxBitrate: q.bitrate, maxFramerate: q.fps }] : [{ maxBitrate: 128000 }];
     var tr = rec.pc.addTransceiver(t, { direction: "sendonly", streams: [screenStream], sendEncodings: enc });
     if (t.kind === "video") {
-      if (S.adv.codec !== "auto" && tr.setCodecPreferences && window.RTCRtpSender && RTCRtpSender.getCapabilities) {
+      if (tr.setCodecPreferences && window.RTCRtpSender && RTCRtpSender.getCapabilities) {
         try {
-          var all = RTCRtpSender.getCapabilities("video").codecs, want = "video/" + S.adv.codec.toLowerCase();
-          var first = all.filter(function (c) { return c.mimeType.toLowerCase() === want; });
-          if (first.length) tr.setCodecPreferences(first.concat(all.filter(function (c) { return c.mimeType.toLowerCase() !== want; })));
+          var all = RTCRtpSender.getCapabilities("video").codecs;
+          if (S.adv.codec === "auto") { if (hwH264) tr.setCodecPreferences(Lean.preferH264(all)); }   // Auto: the GPU's encoder when there is one
+          else {
+            var want = "video/" + S.adv.codec.toLowerCase();
+            var first = all.filter(function (c) { return c.mimeType.toLowerCase() === want; });
+            if (first.length) tr.setCodecPreferences(first.concat(all.filter(function (c) { return c.mimeType.toLowerCase() !== want; })));
+          }
         } catch (e) { dbg("codec preference: " + e.message); }
       }
       try {
@@ -1943,12 +2106,35 @@ function addScreenTo(rec) {
     }
     rec.screenSenders.push(tr);
   });
+  if (rec.screenWant) applyScreenWant(rec);
+}
+function applyScreenWant(rec) {   // a watcher said what it needs: full, a 5 fps preview, or nothing (encoder idles)
+  if (!screenStream || !rec.screenWant) return;
+  var enc = Lean.encodingFor(rec.screenWant, screenStream.quality);
+  rec.screenSenders.forEach(function (tr) {
+    var tk = tr.sender.track; if (!tk) return;
+    try {
+      var p = tr.sender.getParameters(); if (!p.encodings || !p.encodings[0]) return;
+      if (tk.kind === "video") Object.keys(enc).forEach(function (k) { p.encodings[0][k] = enc[k]; });
+      else p.encodings[0].active = rec.screenWant !== "off";
+      tr.sender.setParameters(p).catch(function (e) { dbg("stream quality for " + rec.info.name + ": " + e.message); });
+    } catch (_) {}
+  });
+}
+function syncWants() {   // watcher side: tell each sharer what we need from them right now
+  peers.forEach(function (rec) {
+    if (!rec.info.sharing) { rec.sentWant = null; return; }
+    var w = Lean.screenWant({ selected: watchingId === rec.id, open: !!streamOpen[rec.id] || S.perf.autoOpen,
+                              pinned: !!streamPinned[rec.id] || S.perf.keepPlaying, background: bgNow });
+    if (w !== rec.sentWant && vws && vws.readyState === 1) { rec.sentWant = w; vsend({ type: "signal", to: rec.id, data: { screenWant: w } }); }
+  });
 }
 function stopShare(quiet) {
   if (!screenStream) return;
   stopTracks(screenStream);
   peers.forEach(function (rec) { rec.screenSenders.forEach(function (tr) { try { rec.pc.removeTrack(tr.sender); } catch (_) {} }); rec.screenSenders = []; });
-  screenStream = null; $("quality").disabled = false;
+  screenStream = null; $("quality").disabled = false;   // the senders are gone, so the encoder stops now
+  peers.forEach(function (rec) { rec.screenWant = null; });
   if (watchingId === "me") watchingId = null;
   if (!quiet) { sendState(); sfx("shareStop"); }
   syncCtrls(); renderTiles();
@@ -1967,7 +2153,8 @@ function fullscreen() {
 
 function renderTiles() {
   if (!inVoice) return;
-  if (!watchingId) peers.forEach(function (rec) { if (!watchingId && screenOf(rec)) watchingId = rec.id; });
+  if (watchingId && watchingId !== "me" && !(peers.get(watchingId) && peers.get(watchingId).info.sharing)) watchingId = null;
+  if (!watchingId) peers.forEach(function (rec) { if (!watchingId && !streamClosed[rec.id] && screenOf(rec)) watchingId = rec.id; });
   var stream = null, who = "";
   if (watchingId === "me" && screenStream) { stream = screenStream; who = "You're sharing · " + qualityLabel(); }
   else if (watchingId && peers.get(watchingId)) {
@@ -1975,7 +2162,13 @@ function renderTiles() {
     who = r.info.name + (stream ? " is sharing" : " (waiting for video)");
   }
   var h = "", myMic = micOn && !deaf && micState === "ok";
-  if (watchingId) h += '<div class="tile screen" id="screenTile" title="Double-click for fullscreen"><span class="cap"><span class="live">LIVE</span>' + esc(who) + "</span></div>";
+  var peerStream = watchingId && watchingId !== "me", opened = peerStream && (streamOpen[watchingId] || S.perf.autoOpen);
+  var paused = bgNow && !streamKeepsPlaying();
+  if (watchingId) h += '<div class="tile screen' + (paused ? " still" : "") + '" id="screenTile" title="Double-click for fullscreen"><span class="cap"><span class="live">LIVE</span>' + esc(who) +
+    (peerStream && !opened ? " · preview" : "") + "</span>" +
+    '<span class="sbtns">' + (peerStream && !opened ? '<button class="watch" data-open="' + esc(watchingId) + '">WATCH STREAM</button>' : "") +
+    (peerStream ? '<button class="watch' + (streamPinned[watchingId] ? " on" : "") + '" data-pin="' + esc(watchingId) + '" title="Keep playing while Disnuts is in the background">' + (streamPinned[watchingId] ? "PINNED" : "PIN") + "</button>" : "") +
+    '<button class="watch" data-closestream="' + esc(watchingId) + '" title="Stop watching">CLOSE</button></span></div>';
   var rows = [{ id: "me", name: ME.name, mic: myMic, sharing: !!screenStream, self: true }];
   peers.forEach(function (rec) { rows.push({ id: rec.id, name: rec.info.name, mic: rec.info.mic, sharing: rec.info.sharing, rec: rec, st: rec.pc ? rec.pc.connectionState : "new" }); });
   rows.forEach(function (u) {
@@ -1992,15 +2185,26 @@ function renderTiles() {
       (u.rec ? '<input class="vol" type="range" min="0" max="1" step="0.05" value="' + volOf(u.name) + '" data-vol="' + esc(u.id) + '" title="Volume for ' + esc(u.name) + ' (only for you)">' : "") + "</div>";
   });
   var t = $("tiles"); t.className = "tiles" + (watchingId ? " sharing" : ""); t.innerHTML = h;
-  if (watchingId) {
+  if (watchingId && !paused) {
+    if (lastStill) $("screenTile").style.backgroundImage = lastStill;
     $("screenTile").insertBefore(screenVideo, $("screenTile").firstChild);
     if (screenVideo.srcObject !== stream) screenVideo.srcObject = stream;
-    screenVideo.play().catch(function () {});
-  } else screenVideo.srcObject = null;
+    if (stream) screenVideo.play().catch(function () {});
+  } else {   // nothing to show, or paused in the background: let go of the stream so nothing decodes or composites
+    if (watchingId && lastStill) $("screenTile").style.backgroundImage = lastStill;
+    screenVideo.srcObject = null;
+  }
+  if (!watchingId) lastStill = "";
+  syncWants();
   updateReadout();
 }
 $("tiles").addEventListener("click", function (e) {
-  var b = e.target.closest("[data-watch]"); if (b) { watchingId = b.dataset.watch; renderTiles(); }
+  var b = e.target.closest("[data-watch]");
+  if (b) { watchingId = b.dataset.watch; delete streamClosed[watchingId]; if (watchingId !== "me") streamOpen[watchingId] = true; lastStill = ""; renderTiles(); return; }
+  b = e.target.closest("[data-open]"); if (b) { streamOpen[b.dataset.open] = true; renderTiles(); return; }
+  b = e.target.closest("[data-pin]"); if (b) { var id = b.dataset.pin; if (streamPinned[id]) delete streamPinned[id]; else streamPinned[id] = true; renderTiles(); return; }
+  b = e.target.closest("[data-closestream]");
+  if (b) { var c = b.dataset.closestream; if (c !== "me") streamClosed[c] = true; delete streamOpen[c]; delete streamPinned[c]; watchingId = null; lastStill = ""; renderTiles(); }
 });
 $("tiles").addEventListener("dblclick", function (e) { if (e.target.closest("#screenTile")) fullscreen(); });
 $("tiles").addEventListener("input", function (e) {
@@ -2018,7 +2222,7 @@ function statsText(rec) {
   return "ping " + (s.rtt == null ? "-" : s.rtt + " ms") + " · jitter " + (s.jitter == null ? "-" : s.jitter + " ms") +
     " · loss " + (s.loss == null ? "-" : s.loss + "%") + " · in " + s.kin + " / out " + s.kout + " kbps";
 }
-setInterval(function () {
+fgEvery(2000, function () {
   if (!inVoice || !S.adv.statsOverlay) return;
   peers.forEach(function (rec) {
     if (!rec.pc) return;
@@ -2038,7 +2242,7 @@ setInterval(function () {
       var el = document.querySelector('[data-stats="' + rec.id + '"]'); if (el) el.textContent = statsText(rec);
     }).catch(function () {});
   });
-}, 2000);
+});
 
 /* per-person volume + local mute: right-click a tile, or click a name in the voice list */
 function openPeerMenu(name, x, y) {
@@ -2074,7 +2278,7 @@ function toggleDeaf() {
   deaf = !deaf; sfx(deaf ? "deafen" : "undeafen"); applyAudio();
 }
 function applyAudio() {
-  applyAllPeerAudio();
+  syncMicEnabled(); applyAllPeerAudio();
   sendState(); syncCtrls(); renderTiles(); renderRail();
 }
 function syncCtrls() {
@@ -2102,8 +2306,8 @@ $("leaveBtn").addEventListener("click", function () { leaveVoice(false); });
 $("sctrls").addEventListener("click", function (e) { var b = e.target.closest("[data-proxy]"); if (b) $(b.dataset.proxy).click(); });
 window.addEventListener("beforeunload", function () { if (vws) { var s = vws; vws = null; s.close(); } });
 
-/* speaking rings (all local; nothing is recorded or sent) */
-setInterval(function () {
+/* speaking rings (all local; nothing is recorded or sent). Foreground only: nobody sees them in the background. */
+fgEvery(120, function () {
   if (!inVoice) return;
   var talk = {}, byName = {};
   talk.me = gateOpen;
@@ -2115,22 +2319,22 @@ setInterval(function () {
   });
   document.querySelectorAll("[data-talk]").forEach(function (el) { el.classList.toggle("talk", !!talk[el.dataset.talk]); });
   document.querySelectorAll("[data-talkname]").forEach(function (el) { el.classList.toggle("talk", !!byName[el.dataset.talkname]); });
-}, 120);
+});
 
 /* ================================================================ SETTINGS WINDOW */
 var setSec = "voice", devices = { input: [], output: [], labels: false }, micTest = null, meterRaf = 0;
 var HELP = {   // short plain-English help lines
-  "adv.opusBitrate": "How much data your voice uses. 64 is clear speech; higher is for music. Everyone on a VPN can afford 64-96.",
+  "adv.opusBitrate": "How much data your voice uses. 32-64 is clear speech (48 is the default); higher is for music.",
   "adv.stereo": "Send your mic in stereo. Only useful for stereo mics or music; uses more data. Applies next time you join voice.",
   "adv.fec": "Forward error correction: hides lost packets on a bad connection, at a little extra data. Leave on.",
-  "adv.dtx": "Send (almost) nothing during silence. Saves data, but the first syllable can clip. Applies next time you join voice.",
+  "adv.dtx": "Send (almost) nothing during silence. Saves data and CPU on both ends. Applies next time you join voice.",
   "adv.ptime": "How much audio goes in each packet. Smaller = a little less delay, more overhead. 20 ms is standard. Where supported.",
   "adv.vadHold": "Voice activity: how long your mic stays open after you stop talking, so word endings aren't cut.",
   "adv.vadRelease": "Voice activity: how quickly your mic fades out once the hold time is over.",
   "adv.shareRes": "Biggest picture size you send when sharing your screen.",
   "adv.shareFps": "Most frames per second you send when sharing. 60 for games, 30 for most things, 5-15 for documents.",
   "adv.shareBitrate": "Upper limit for screen share data. Higher = sharper fast motion, if everyone's connection can take it.",
-  "adv.codec": "Video codec to prefer for screen share. Auto lets the browsers agree. AV1/VP9 look better per bit but cost more CPU.",
+  "adv.codec": "Video codec to prefer for screen share. Auto uses your graphics card's H.264 encoder when there is one. AV1/VP9 look better per bit but cost more CPU.",
   "adv.contentHint": "Motion keeps the frame rate smooth (games, video). Detail/Text keep things sharp (code, documents).",
   "adv.iceFilter": "Which of your addresses to offer to others. 'VPN only' skips addresses outside the server's network (e.g. your home LAN).",
   "adv.statsOverlay": "Show ping, jitter, packet loss and data rate on each person's tile while in voice."
@@ -2145,7 +2349,7 @@ function openSettings(sec) {
 }
 function closeSettings() {
   if ($("setScrim").hidden) return;
-  $("setScrim").hidden = true; capturing = null; stopMicTest();
+  $("setScrim").hidden = true; capturing = null; stopMicTest(); stopUsage();
   cancelAnimationFrame(meterRaf); meterRaf = 0;
 }
 $("gearBtn").addEventListener("click", function () { openSettings(); });
@@ -2208,14 +2412,44 @@ function renderSettings() {
   document.querySelectorAll("#setNav [data-sec]").forEach(function (b) { b.classList.toggle("on", b.dataset.sec === setSec); });
   $("setNav").querySelector("[data-sec=host]").hidden = !(ME && ME.is_admin);
   if (setSec === "host" && !(ME && ME.is_admin)) setSec = "voice";
-  var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, privacy: secPrivacy, advanced: secAdvanced, host: secHost }[setSec]();
+  var h = { voice: secVoice, sounds: secSounds, keys: secKeys, account: secAccount, privacy: secPrivacy, perf: secPerf, advanced: secAdvanced, host: secHost }[setSec]();
   var body = $("setBody"), top = body.scrollTop;
   body.innerHTML = h; body.scrollTop = top;
   if (setSec === "account") { loadSessions(); accPick = avPicker($("accAv"), function () { return ME.name; }, ME.avatar || null); }
   if (setSec === "host") loadPeople();
   if (setSec === "privacy" && ME.is_admin) api("GET", "/api/server-settings").then(function (j) { var t = $("phTog"); if (t) t.checked = j.settings.deleted_placeholder; }).catch(function () {});
   if (setSec === "advanced") { var el = $("dbgLog"); if (el) { el.textContent = LOG.join("\n"); el.scrollTop = el.scrollHeight; } }
+  if (setSec === "perf") startUsage(); else stopUsage();
 }
+
+/* Settings > Performance. The usage line is measured here, in this window, and never leaves this PC. */
+function secPerf() {
+  var h = "<h2>Performance</h2>";
+  h += '<p class="snote" id="perfUse">Disnuts is using: measuring…</p>';
+  h += sRow("Open streams at full quality right away", cChk("perf.autoOpen"), "Off: a stream shows as a small, slow preview until you click Watch stream. Saves your graphics card for your game.", "perf.autoOpen");
+  h += sRow("Keep streams playing in the background", cChk("perf.keepPlaying"), "Off: streams pause while your game has focus or Disnuts is minimised (voice keeps going). Pin a single stream instead with its PIN button.", "perf.keepPlaying");
+  h += sRow("Messages kept in memory", cSel("perf.history", [[150, "150 per channel"], [300, "300 per channel"], [600, "600 per channel"]]), "Older messages load again when you scroll up.", "perf.history");
+  h += '<p class="snote">Screen share encoding: ' + (hwH264 ? "graphics card (H.264)" : hwH264 === false ? "processor (no hardware H.264 encoder found)" : "checking…") +
+    ". While Disnuts is in the background it stops animations and screen updates and keeps only voice and notifications.</p>";
+  return h;
+}
+var usage = null;
+function startUsage() {   // main-thread busy time from idle callbacks, plus the page's memory
+  if (usage) return;
+  var u = usage = { idle: 0, t0: performance.now(), timer: 0, rid: 0 };
+  function idle(dl) { if (usage !== u) return; u.idle += dl.timeRemaining(); u.rid = requestIdleCallback(idle); }
+  if (window.requestIdleCallback) u.rid = requestIdleCallback(idle);
+  u.timer = setInterval(function () {
+    var el = $("perfUse"); if (!el || setSec !== "perf" || $("setScrim").hidden) { stopUsage(); return; }
+    var dt = performance.now() - u.t0, core = window.requestIdleCallback ? Math.max(0, Math.min(100, 100 * (1 - u.idle / dt))) : null;
+    var mem = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null;
+    var n = navigator.hardwareConcurrency || 1;
+    el.textContent = "Disnuts is using: " + (core === null ? "?" : (core / n).toFixed(1) + "% CPU (" + Math.round(core) + "% of one core)") +
+      (mem === null ? "" : ", " + mem + " MB") + " in this window.";
+    u.idle = 0; u.t0 = performance.now();
+  }, 2000);
+}
+function stopUsage() { if (!usage) return; clearInterval(usage.timer); if (window.cancelIdleCallback) cancelIdleCallback(usage.rid); usage = null; }
 
 function secVoice() {
   var ins = [["", "Default microphone"]].concat(devices.input.filter(function (d) { return d.deviceId !== "default" && d.deviceId !== "communications"; })
@@ -2574,7 +2808,7 @@ function stopMicTest() {
 }
 function meterTick() {
   meterRaf = requestAnimationFrame(meterTick);
-  var bar = $("meterBar"); if (!bar) return;
+  var bar = $("meterBar"); if (!bar || bgNow) return;   // nobody looks at the meter while a game has focus
   var lvl = micTest ? level(micTest.an) : (inVoice && micSrc ? lastLevel : 0);
   bar.style.width = Math.min(100, lvl / 0.15 * 100) + "%";
   var sending = micTest ? (S.inputMode === "vad" ? lvl > S.vadLevel : pttActive) : gateOpen;
@@ -2772,8 +3006,16 @@ function applyTheme() {
    (rail below the channels, side panel between shortcuts and readout, outer chat margins). */
 var wall = (function () {
   var PX = 2, METAL = "#f3f0e7", EDGE = "#7f745e";
-  var cv = $("wallCanvas"), ctx = cv.getContext("2d");
+  var cv = $("wallCanvas"), ctx = cv.getContext("2d"), raf = 0;
   var items = [], pending = [];
+  // Drawn on demand (something changed, or a 1 s foreground check for moved panels), never every frame,
+  // and never in the background. A lost canvas (GPU process restart) is simply drawn again.
+  function kick() { if (!raf && !bgNow) raf = requestAnimationFrame(frame); }
+  cv.addEventListener("contextlost", function () { sig = ""; });
+  cv.addEventListener("contextrestored", function () { sig = ""; kick(); });
+  window.addEventListener("resize", kick);
+  if (window.ResizeObserver) { var ro = new ResizeObserver(kick); ["app", "rail", "chs", "msgs", "dock", "readout"].forEach(function (id) { if ($(id)) ro.observe($(id)); }); }
+  fgEvery(1000, kick);
   var tool = "key", color = "#1b2430", width = 1, carving = false, draft = null, draftZone = null, downPt = null, moved = false, sig = "", ver = 0;
   function isToilet() { return document.documentElement.getAttribute("data-theme") === "hotlunch" && !$("app").hidden; }
   function zones() {
@@ -2834,19 +3076,21 @@ var wall = (function () {
     });
   }
   function frame() {
+    raf = 0;
     var on = isToilet();
     if (!on && carving) setCarving(false);
     var zs = on ? zones() : [];
     var s2 = (on ? 1 : 0) + "|" + innerWidth + "x" + innerHeight + "|" + ver + "|" + (draft ? draft.pts.length : 0) + "|" +
       zs.map(function (z) { return z.id + [z.ox, z.oy, z.x0, z.y0, z.x1, z.y1].map(Math.round).join(","); }).join(";");
     if (s2 !== sig) { sig = s2; render(zs); }
-    requestAnimationFrame(frame);
+    if (draft) kick();   // only while a stroke is being drawn
   }
   function setCarving(on) {
     carving = on;
     document.documentElement.classList.toggle("carving", on);
     $("wallbar").hidden = !on; $("carveTg").classList.toggle("on", on);
     if (!on) { draft = null; downPt = null; ver++; }
+    kick();
   }
   function pt(e, z) { var j = tool === "key" ? 1.6 : 0.3; return [Math.round((e.clientX - z.ox + (Math.random() - .5) * j) * 10) / 10, Math.round((e.clientY - z.oy + (Math.random() - .5) * j) * 10) / 10]; }
   function passClick(x, y) {
@@ -2854,12 +3098,12 @@ var wall = (function () {
     if (!el) return; if (el.tagName === "INPUT" || el.tagName === "SELECT") el.focus(); else el.click();
   }
   function commit(mark) {
-    pending.push(mark); ver++;
+    pending.push(mark); ver++; kick();
     api("POST", "/api/wall", { mark: mark }).then(function (j) { add(j.mark); })
       .catch(function (e) { toast("Wall: " + e.message); })
-      .then(function () { pending.splice(pending.indexOf(mark), 1); ver++; });
+      .then(function () { pending.splice(pending.indexOf(mark), 1); ver++; kick(); });
   }
-  function add(m) { if (!items.some(function (x) { return x.id === m.id; })) { items.push(m); items.sort(function (a, b) { return a.id - b.id; }); ver++; } }
+  function add(m) { if (!items.some(function (x) { return x.id === m.id; })) { items.push(m); items.sort(function (a, b) { return a.id - b.id; }); ver++; kick(); } }
   function openTag(x, y, z) {
     var carve = tool === "keytag", inp = document.createElement("input"), done = false;
     inp.className = "tag-in"; inp.maxLength = 20; inp.placeholder = carve ? "A+B" : "was here";
@@ -2881,6 +3125,7 @@ var wall = (function () {
       draftZone = z;
       draft = { k: "line", t: tool, p: z.id, w: width, c: color, s: Math.floor(Math.random() * 9), pts: [pt(e, z)] };
       try { cv.setPointerCapture(e.pointerId); } catch (_) {}
+      kick();
     }
   });
   cv.addEventListener("pointermove", function (e) {
@@ -2896,7 +3141,7 @@ var wall = (function () {
     if (z && (tool === "keytag" || tool === "markertag")) { e.preventDefault(); openTag(e.clientX, e.clientY, z); return; }
     if (!z && !moved) passClick(e.clientX, e.clientY);
   });
-  cv.addEventListener("pointercancel", function () { downPt = null; draft = null; ver++; });
+  cv.addEventListener("pointercancel", function () { downPt = null; draft = null; ver++; kick(); });
   function undo() {
     for (var i = items.length - 1; i >= 0; i--) if (items[i].user_id === ME.id) {
       var id = items[i].id;
@@ -2924,13 +3169,15 @@ var wall = (function () {
     if (e.key === "Escape") setCarving(false);
     if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && document.activeElement.tagName !== "INPUT") { e.preventDefault(); undo(); }
   });
-  requestAnimationFrame(frame);
+  kick();
   return {
-    load: function (marks) { items = marks.slice(); ver++; },
+    kick: kick,
+    load: function (marks) { items = marks.slice(); ver++; kick(); },
     event: function (m) {
       if (m.op === "add") add(m.mark);
       else if (m.op === "delete") { items = items.filter(function (x) { return x.id !== m.id; }); ver++; }
       else if (m.op === "clear") { items = []; ver++; }
+      kick();
     },
     count: function () { return items.length; }
   };

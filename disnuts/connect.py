@@ -222,7 +222,7 @@ def run_window(browser: str, profile: dict, pdir: Path, helper: LocalHelper | No
     while True:
         clear_blocked_media(pdir)
         proc = subprocess.Popen(browser_args(browser, app_url(profile, helper.ref if helper else None),
-                                             profile["ca_spki"], pdir))
+                                             profile["ca_spki"], pdir), creationflags=window_creationflags())
         started = time.time()
         while True:
             if helper and helper.restart.is_set():
@@ -257,6 +257,21 @@ def find_browser() -> str | None:
             if r and os.path.exists(os.path.join(r, *rel)):
                 return os.path.join(r, *rel)
     return None
+
+
+# Disnuts runs next to games, so its window asks Windows for less CPU time than the game. Chrome's own
+# background throttling stays ON: never add --disable-background-timer-throttling,
+# --disable-renderer-backgrounding or --disable-backgrounding-occluded-windows here. Hardware video decode
+# and encode (H.264 through the graphics card) are on by default in Chrome and Edge; never add --disable-gpu
+# or --disable-accelerated-video-decode/encode either (tests/test_lean.py checks all of this).
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+
+
+def window_creationflags() -> int:
+    """Below-normal priority for the app window (its child processes inherit it). DISNUTS_NORMAL_PRIORITY=1 opts out."""
+    if os.name != "nt" or os.environ.get("DISNUTS_NORMAL_PRIORITY") == "1":
+        return 0
+    return BELOW_NORMAL_PRIORITY_CLASS
 
 
 def browser_args(browser: str, url: str, spki: str, profile_dir: Path) -> list[str]:

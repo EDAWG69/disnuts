@@ -682,3 +682,12 @@ svg{display:block}
   .app.nav .srvs{transform:none}
   .rail{left:56px;width:min(280px,calc(86vw - 56px))}
 }
+
+/* streams: preview / watch / pin / close buttons, and a still frame while paused or retrying */
+.tile .sbtns{position:absolute;right:16px;top:16px;display:flex;gap:6px}
+.tile .sbtns .watch{position:static}
+.tile .watch.on{color:var(--accent);border-color:var(--accent)}
+.tile.screen.still{background-size:contain;background-position:center;background-repeat:no-repeat}
+
+/* Background mode (a game has focus, or Disnuts is minimised): no animation or transition work at all */
+html.bg *,html.bg *::before,html.bg *::after{animation:none!important;transition:none!important}

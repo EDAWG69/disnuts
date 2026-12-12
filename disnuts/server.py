@@ -156,9 +156,11 @@ async def get_messages(request):
         limit = int(request.query.get("limit", 50))
         after = request.query.get("after")
         after = int(after) if after not in (None, "") else None
+        before = request.query.get("before")
+        before = int(before) if before not in (None, "") else None
     except ValueError as e:
         return err(str(e))
-    return web.json_response({"channel": ch, "messages": request.app[DB_KEY].messages(ch, limit, after)})
+    return web.json_response({"channel": ch, "messages": request.app[DB_KEY].messages(ch, limit, after, before)})
 
 
 async def post_message(request):

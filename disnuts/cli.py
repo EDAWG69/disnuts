@@ -331,7 +331,8 @@ def open_app_window(url: str):
     for exe in candidates:
         if os.path.exists(exe):
             try:
-                subprocess.Popen([exe, f"--app={url}", "--window-size=1400,900"])
+                from .connect import window_creationflags   # below-normal priority: the game comes first
+                subprocess.Popen([exe, f"--app={url}", "--window-size=1400,900"], creationflags=window_creationflags())
                 return
             except OSError:
                 pass
