@@ -41,6 +41,8 @@ OutputBaseFilename=DisnutsSetup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+; The file icon (globe and tower) shows in File Explorer; windows, taskbar and shortcuts use the headset.
+SetupIconFile=..\disnuts\disnuts-file.ico
 UninstallDisplayIcon={app}\disnuts.exe
 UninstallDisplayName=Disnuts
 CloseApplications=yes
@@ -50,12 +52,13 @@ VersionInfoDescription=Disnuts setup
 
 [Files]
 Source: "..\dist\disnuts.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\disnuts\disnuts.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Disnuts"; Filename: "{app}\disnuts.exe"
-Name: "{autodesktop}\Disnuts"; Filename: "{app}\disnuts.exe"
+Name: "{autoprograms}\Disnuts"; Filename: "{app}\disnuts.exe"; IconFilename: "{app}\disnuts.ico"; AppUserModelID: "Disnuts.App"
+Name: "{autodesktop}\Disnuts"; Filename: "{app}\disnuts.exe"; IconFilename: "{app}\disnuts.ico"; AppUserModelID: "Disnuts.App"
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\disnuts"; ValueType: string; ValueName: ""; ValueData: "URL:Disnuts invite"; Flags: uninsdeletekey

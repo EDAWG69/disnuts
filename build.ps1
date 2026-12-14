@@ -52,6 +52,7 @@ if ($PyInstaller) {
         --add-data "$PSScriptRoot\disnuts\hangout.html;disnuts" `
         --add-data "$PSScriptRoot\disnuts\web;disnuts\web" `
         --add-data "$PSScriptRoot\disnuts\disnuts.ico;disnuts" `
+        --icon "$PSScriptRoot\disnuts\disnuts-file.ico" `
         --collect-all webview --hidden-import clr `
         --add-binary "$dll;." `
         run_disnuts.py
@@ -66,7 +67,7 @@ if ($PyInstaller) {
         --include-data-files="$dll=disnuts\wireguard.dll" `
         --include-data-files="$PSScriptRoot\disnuts\disnuts.ico=disnuts\disnuts.ico" `
         --enable-plugin=pywebview `
-        --windows-icon-from-ico="$PSScriptRoot\disnuts\disnuts.ico" `
+        --windows-icon-from-ico="$PSScriptRoot\disnuts\disnuts-file.ico" `
         --windows-console-mode=force `
         --company-name=Disnuts --product-name=Disnuts `
         --file-version=$nv --product-version=$nv `

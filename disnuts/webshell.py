@@ -120,6 +120,11 @@ class Shell:
         storage.mkdir(parents=True, exist_ok=True)
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
         webview.settings["ALLOW_DOWNLOADS"] = True
+        try:   # group the taskbar button with the Start menu shortcut, so a pinned Disnuts shows the headset
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Disnuts.App")
+        except Exception:
+            pass
         self.window = webview.create_window(
             self.spec.title, self.spec.url, js_api=ShellApi(self), width=1400, height=900, min_size=(760, 520),
             x=self.spec.x, y=self.spec.y, hidden=self.spec.start_hidden, background_color=BG, text_select=True)
