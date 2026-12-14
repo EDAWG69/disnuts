@@ -62,7 +62,7 @@ button:disabled{opacity:.6;cursor:default}
 .err{color:#ff7a5c;min-height:1.4em;margin-top:10px}
 p{margin:0 0 10px}
 </style></head><body><div class="box">
-<div class="brand">DIS<b>/</b>NUTS</div><div class="in">
+<div class="brand">DIS<b>NUTS</b></div><div class="in">
 <label for="t">Paste the invite your friend sent you (the link, or the server address and short invite)</label>
 <textarea id="t" autofocus spellcheck="false" placeholder="https://edawg69.github.io/disnuts/join#..."></textarea>
 <button id="go">Continue</button>
@@ -73,7 +73,7 @@ function send(){var v=t.value.trim();if(!v)return;go.disabled=true;e.textContent
 fetch("use",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:v})})
 .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||"That didn't work.");return j;});})
 .then(function(j){var esc=function(v){return String(v||"").replace(/[&<>"']/g,function(c){return "&#"+c.charCodeAt(0)+";";});};
-document.querySelector(".box").innerHTML='<div class="brand">DIS<b>/</b>NUTS</div><div class="in"><p>Welcome'+(j.name?', '+esc(j.name):'')+
+document.querySelector(".box").innerHTML='<div class="brand">DIS<b>NUTS</b></div><div class="in"><p>Welcome'+(j.name?', '+esc(j.name):'')+
 '! Starting Disnuts\\u2026</p>'+(j.note?'<p>'+esc(j.note)+'</p>':'')+'</div>';setTimeout(function(){window.close();},j.note?4000:600);})
 .catch(function(x){e.textContent=x.message;go.disabled=false;});}
 go.onclick=send;t.addEventListener("paste",function(){setTimeout(send,50);});

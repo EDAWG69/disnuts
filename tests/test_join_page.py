@@ -38,7 +38,7 @@ def test_visible_text_is_plain():
     body = re.sub(r"<script>.*?</script>|<style>.*?</style>|<!--.*?-->", " ", PAGE.split("<body>")[1], flags=re.S)
     text = re.sub(r"<[^>]+>", " ", body)
     text = re.sub(r"\s+", " ", text).strip()
-    assert text == ("DIS / NUTS You're invited to Disnuts Get Disnuts Open it when it finishes downloading. "
+    assert text == ("DIS NUTS You're invited to Disnuts Get Disnuts Open it when it finishes downloading. "
                     "Windows may warn you because it's new: click More info, then Run anyway.")
     assert '" invited you to Disnuts"' in SCRIPT
     for w in ("code", "key", "vpn", "wireguard", "network", "admin"):

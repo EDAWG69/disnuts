@@ -13,24 +13,31 @@
   bar, copies it to the clipboard for the Disnuts app to pick up, and offers the download.
 -->
 <style>
-html,body{margin:0;min-height:100%;background:#1b2430;color:#f3f0e7;font:17px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif}
-main{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;box-sizing:border-box}
-.logo{font:700 44px/1 Consolas,"Courier New",monospace;letter-spacing:3px;margin-bottom:28px}
-.logo b{color:#e8a33d}
-h1{font-size:26px;font-weight:600;margin:0 0 28px}
-.get{display:inline-block;background:#e8a33d;color:#1b2430;text-decoration:none;font-weight:700;font-size:22px;padding:18px 44px;border-radius:10px}
-.get:hover,.get:focus{background:#f4b955;outline:none}
-.then{margin:22px 0 6px}
-.note{color:#b9c0c9;font-size:14px;max-width:440px}
+html,body{margin:0;min-height:100%;background:#f3f4f1;color:#1d272d;font:16px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif}
+main{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}
+.card{width:100%;max-width:460px;background:#fff;border:1px solid #c5cbce}
+.hd{padding:12px 18px;border-bottom:1px solid #c5cbce;background:linear-gradient(#fff,#eef1f2)}
+.logo{font:700 18px/1 Consolas,"Cascadia Mono","Courier New",monospace;letter-spacing:2px}
+.logo b{color:#2a78ad}
+.bd{padding:22px 18px}
+h1{font-size:19px;font-weight:600;margin:0 0 16px}
+.get{display:block;text-align:center;background:linear-gradient(#3a8cc2,#2a78ad);border:1px solid #1f6496;border-radius:3px;color:#fff;text-decoration:none;font-weight:600;font-size:16px;padding:12px 0}
+.get:hover,.get:focus{background:linear-gradient(#4697cc,#2f80b6);outline:2px solid #8ab8d6;outline-offset:1px}
+.then{margin:16px 0 6px;color:#36434a}
+.note{margin:0;padding:12px 18px;border-top:1px solid #c5cbce;background:#fbfbf8;color:#59666d;font-size:13px}
 </style>
 </head>
 <body>
 <main>
-  <div class="logo" aria-label="Disnuts">DIS<b>/</b>NUTS</div>
+  <div class="card">
+  <div class="hd"><div class="logo" aria-label="Disnuts">DIS<b>NUTS</b></div></div>
+  <div class="bd">
   <h1 id="who">You're invited to Disnuts</h1>
   <a class="get" id="get" href="https://github.com/EDAWG69/disnuts/releases/latest/download/DisnutsSetup.exe" rel="noreferrer">Get Disnuts</a>
   <p class="then" id="then">Open it when it finishes downloading.</p>
+  </div>
   <p class="note">Windows may warn you because it's new: click More info, then Run anyway.</p>
+  </div>
 </main>
 <script>
 (function () {
