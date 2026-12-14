@@ -28,6 +28,13 @@ Focus is told to the page (as above); minimised is a real minimise; two more sce
   tray voice   A's window hidden to the tray (×), still in voice, still "watching"
   tray idle    A left voice, window hidden to the tray: should be about 0
 A's numbers include the host Python process (the tray and window code) and every msedgewebview2 process.
+
+--crowd: bigger calls (1.0.2: up to 8 in voice, 4 watching a stream). A = one person in the call, B = the one who
+shares, C = six more people (one more browser, not counted in A or B). All headless=new on the GPU (ANGLE d3d11).
+  voice2      A and B alone in voice
+  voice8      all 8 in voice (A has 7 connections)
+  share4      B shares 1080p30; A and 3 others watch it (B encodes 4 copies; A decodes 1)
+  share4 A-off  same, but A stopped watching and a 4th other took the spot (A: voice only, no video)
 """
 from __future__ import annotations
 
@@ -153,9 +160,12 @@ def main():
     ap.add_argument("--headed", action="store_true", help="real windows (otherwise headless=new, still real window states)")
     ap.add_argument("--out", default="")
     ap.add_argument("--webview", action="store_true", help="measure A in Disnuts' WebView2 window (Windows)")
+    ap.add_argument("--crowd", action="store_true", help="8-person voice call and a stream with 4 watching")
     a = ap.parse_args()
     if a.webview:
         return main_webview(a)
+    if a.crowd:
+        return main_crowd(a)
     from playwright.sync_api import sync_playwright
 
     root = Path(a.root).resolve()
@@ -463,6 +473,131 @@ def main_webview(a):
                 host.wait(15)
             except subprocess.TimeoutExpired:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(host.pid)], capture_output=True)
+        srv.terminate()
+        try:
+            srv.wait(5)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+        import shutil
+        for _ in range(20):
+            shutil.rmtree(home, ignore_errors=True)
+            if not home.exists():
+                break
+            time.sleep(0.5)
+    if a.out:
+        Path(a.out).write_text(json.dumps(results, indent=2), encoding="utf-8")
+        log("saved " + a.out)
+
+
+def main_crowd(a):
+    from playwright.sync_api import sync_playwright
+
+    root = Path(a.root).resolve()
+    home = Path(tempfile.mkdtemp(prefix="disnuts-perf-"))
+    port = free_port()
+    env = {**os.environ, "DISNUTS_HOME": str(home), "PYTHONIOENCODING": "utf-8",
+           "DISNUTS_WG_CONF": str(home / "no-network-here.conf"), "DISNUTS_LOCAL_DIR": str(home / "local")}
+    cmd = [a.python, str(root / "run_disnuts.py")]
+    srv = subprocess.Popen(cmd + ["serve", "--port", str(port), "--http"], env=env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    base = f"http://localhost:{port}"
+    for _ in range(150):
+        try:
+            urllib.request.urlopen(base + "/api/health", timeout=1); break
+        except Exception:
+            time.sleep(0.1)
+    results = {"root": root.name, "cores": os.cpu_count(), "seconds": a.seconds, "mode": "crowd", "scenarios": {}}
+
+    def invite():
+        out = subprocess.run(cmd + ["invite"], env=env, capture_output=True, text=True, encoding="utf-8").stdout
+        return re.search(r"Invite code: (\S+)", out).group(1)
+
+    def log(m):
+        print(f"[perf] {m}", flush=True)
+
+    def wait(pg, expr, secs=40):
+        end = time.time() + secs
+        while time.time() < end:
+            if pg.evaluate("() => " + expr):
+                return True
+            time.sleep(0.25)
+        raise TimeoutError(expr)
+
+    try:
+        with sync_playwright() as p:
+            def launch():
+                before = set(processes())
+                br = p.chromium.launch(headless=True, channel="chromium", args=[
+                    "--headless=new", "--use-angle=d3d11", "--ignore-gpu-blocklist", "--enable-gpu",
+                    "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+                    "--autoplay-policy=no-user-gesture-required", "--window-size=1400,900"])
+                ps = processes()
+                roots = [pid for pid in set(ps) - before
+                         if ("chrom" in ps[pid][1] or "headless" in ps[pid][1]) and "chrom" not in ps.get(ps[pid][0], (0, ""))[1]
+                         and "headless" not in ps.get(ps[pid][0], (0, ""))[1]]
+                return br, roots
+
+            def page(br, name):
+                ctx = br.new_context(permissions=["microphone", "camera"], viewport={"width": 1400, "height": 860})
+                pg = ctx.new_page()
+                pg.on("pageerror", lambda e: log(f"page error ({name}): {e}"))
+                pg.goto(base + "/")
+                pg.click("#gateTabs [data-tab=signup]")
+                f = pg.locator("#signupForm")
+                f.locator("[name=code]").fill(invite()); f.locator("[name=name]").fill(name)
+                f.locator("[name=password]").fill(PW); f.locator("[name=password2]").fill(PW)
+                f.locator(".go").click()
+                pg.locator("#app").wait_for(state="visible", timeout=20000)
+                return pg
+
+            ba, ra = launch(); bb, rb = launch(); bc, rc = launch()
+            groups = {"A": ra, "B": rb, "C": rc, "server": srv.pid}
+            pa, pb = page(ba, "alice"), page(bb, "bob")
+            others = [page(bc, f"friend{i}") for i in range(6)]
+
+            def run(name, note=""):
+                time.sleep(a.settle)
+                r = sample(groups, a.seconds)
+                r["note"] = note
+                results["scenarios"][name] = r
+                log(f"{name:13s} A {r['A']['core_pct']:6.1f}% core ({r['A']['taskmgr_pct']:5.2f}% TM) {r['A']['mb']:5d} MB | "
+                    f"B {r['B']['core_pct']:6.1f}% core ({r['B']['taskmgr_pct']:5.2f}% TM) {r['B']['mb']:5d} MB | "
+                    f"6 others {r['C']['core_pct']:6.1f}% core | server {r['server']['core_pct']:5.1f}% core" + (f"  ({note})" if note else ""))
+
+            for pg in (pa, pb):
+                pg.locator("[data-voice]").first.click()
+            wait(pa, "window.__disnuts.connected === 1"); wait(pb, "window.__disnuts.connected === 1")
+            run("voice2", "A and B in voice")
+            for pg in others:
+                pg.locator("[data-voice]").first.click()
+            for pg in [pa, pb] + others:
+                wait(pg, "window.__disnuts.connected === 7", 60)
+            run("voice8", "8 in voice, A has 7 connections")
+
+            pb.evaluate("""() => { navigator.mediaDevices.getDisplayMedia = () => navigator.mediaDevices.getUserMedia(
+                { video: { width: { exact: 1920 }, height: { exact: 1080 }, frameRate: 30 }, audio: false }); }""")
+            pb.click("#shareBtn"); pb.click("#sqGo")
+            playing = "document.querySelector('#screenTile video') && document.querySelector('#screenTile video').videoWidth > 0"
+            for pg in [pa] + others[:3]:
+                wait(pg, "!!document.querySelector('#screenTile [data-open]')", 20)
+                pg.click("#screenTile [data-open]")
+            for pg in [pa] + others[:3]:
+                wait(pg, playing, 30)
+            wait(pb, "window.__disnuts.viewers === 4", 10)
+            time.sleep(8)   # let the bandwidth estimate ramp up to the full picture
+            vinfo = pa.evaluate("() => { var v = document.querySelector('#screenTile video'); return v.videoWidth + 'x' + v.videoHeight; }")
+            run("share4", f"B shares 1080p30 to 4 (A watching {vinfo})")
+
+            pa.click("#screenTile [data-closestream]")
+            wait(others[3], "!!document.querySelector('#screenTile [data-open]')", 20)
+            others[3].click("#screenTile [data-open]")
+            wait(others[3], playing, 30)
+            wait(pb, "window.__disnuts.viewers === 4", 10)
+            time.sleep(4)
+            run("share4 A-off", "B still sends 4 copies; A in voice, not watching")
+            for b in (ba, bb, bc):
+                b.close()
+    finally:
         srv.terminate()
         try:
             srv.wait(5)

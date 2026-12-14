@@ -773,3 +773,7 @@ html.bg *,html.bg *::before,html.bg *::after{animation:none!important;transition
 /* your share quality, on your own tiles while you share */
 .qtag{display:inline-block;font:10px/1 var(--mono);letter-spacing:.05em;color:var(--accent);border:1px solid var(--accent-dim);background:var(--bg0);padding:2px 4px;white-space:nowrap}
 .tile .qtag.own{position:absolute;left:8px;top:8px}
+/* stream spots: a share goes to at most 4 people; the rest see why there's no picture */
+.tile.screen .sfull{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:80%;text-align:center;font:12px/1.5 var(--mono);color:var(--text2);background:var(--bg0);border:1px solid var(--line);padding:10px 14px}
+.tile.screen .sfull b{display:block;color:var(--text);font-size:13px;margin-bottom:2px}
+.ch .ct.full{color:var(--warn)}

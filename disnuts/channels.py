@@ -115,7 +115,7 @@ async def create_channel(request):
 
 
 async def update_channel(request):
-    """PATCH /api/channels/{id} {name?, topic?, category_id?, position?}: its creator or the host."""
+    """PATCH /api/channels/{id} {name?, topic?, category_id?, position?, user_limit?}: its creator or the host."""
     DB_KEY, _, USER_KEY = _keys()
     db, u, cid = request.app[DB_KEY], request[USER_KEY], _id(request)
     ch = db.channel(cid) if cid is not None else None
@@ -127,7 +127,7 @@ async def update_channel(request):
     try:
         new, old = db.update_channel(ch["id"], name=b.get("name"), topic=b.get("topic"),
                                      category_id=b["category_id"] if "category_id" in b else ...,
-                                     position=b.get("position"))
+                                     position=b.get("position"), user_limit=b.get("user_limit"))
     except NotFound as e:
         return err(str(e), 404)
     except ValueError as e:

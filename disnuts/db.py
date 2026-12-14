@@ -197,6 +197,10 @@ DEFAULT_VOICE = "squad"
 TOPIC_MAX = 200
 CATEGORY_MAX = 32
 MAX_CHANNELS = 200
+MAX_VOICE = 12          # most people in one voice channel (everyone sends their voice to everyone: mesh)
+CHANNEL_COLUMNS = {
+    "user_limit": "INTEGER NOT NULL DEFAULT 0",   # voice: most people allowed in (0 = up to MAX_VOICE)
+}
 MAX_CATEGORIES = 50
 # what a brand-new (or pre-channels) server starts with
 SEED_CHANNELS = [("general", "text", "Hang out. Drop a clip anywhere to share it."),
@@ -310,6 +314,10 @@ class DB:
         for col, decl in SESSION_COLUMNS.items():
             if col not in have:
                 self.conn.execute(f"ALTER TABLE sessions ADD COLUMN {col} {decl}")
+        have = {r[1] for r in self.conn.execute("PRAGMA table_info(channels)")}
+        for col, decl in CHANNEL_COLUMNS.items():
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE channels ADD COLUMN {col} {decl}")
         self._seed_channels()
         # The first user (the host who made the server) is the admin unless someone already is.
         if not self.conn.execute("SELECT 1 FROM users WHERE is_admin=1").fetchone():
@@ -787,8 +795,10 @@ class DB:
             (name, kind, cat, topic, pos, created_by, time.time()))
         return self.channel(cur.lastrowid)
 
-    def update_channel(self, chan_id: int, name=None, topic=None, category_id=..., position=None) -> tuple[dict, str | None]:
-        """Rename / new topic / move to a category / reorder. Returns (channel, old name if renamed)."""
+    def update_channel(self, chan_id: int, name=None, topic=None, category_id=..., position=None,
+                       user_limit=None) -> tuple[dict, str | None]:
+        """Rename / new topic / move to a category / reorder / voice user limit.
+        Returns (channel, old name if renamed)."""
         ch = self.channel(int(chan_id))
         if not ch:
             raise NotFound("that channel is gone")
@@ -805,6 +815,8 @@ class DB:
                     c.execute("UPDATE messages SET channel=? WHERE channel=?", (new, ch["name"]))
                     c.execute("UPDATE clips SET channel=? WHERE channel=?", (new, ch["name"]))
                     old = ch["name"]
+            if user_limit is not None:
+                c.execute("UPDATE channels SET user_limit=? WHERE id=?", (self._clean_limit(user_limit, ch), ch["id"]))
             if topic is not None:
                 c.execute("UPDATE channels SET topic=? WHERE id=?", (self._clean_topic(topic), ch["id"]))
             cat = ch["category_id"]
@@ -828,6 +840,24 @@ class DB:
             c.execute("ROLLBACK")
             raise
         return self.channel(ch["id"]), old
+
+    @staticmethod
+    def _clean_limit(value, ch: dict) -> int:
+        """0 (no limit of its own: up to MAX_VOICE) or 1..MAX_VOICE, voice channels only."""
+        if ch["kind"] != "voice":
+            raise ValueError("only voice channels have a user limit")
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("bad user limit")
+        n = value
+        if not 0 <= n <= MAX_VOICE:
+            raise ValueError(f"a voice channel holds 1 to {MAX_VOICE} people")
+        return n
+
+    @staticmethod
+    def voice_limit(ch: dict | None) -> int:
+        """How many people this voice channel lets in."""
+        n = (ch or {}).get("user_limit") or 0
+        return n if 0 < n < MAX_VOICE else MAX_VOICE
 
     def delete_channel(self, chan_id: int) -> tuple[dict, list[dict]]:
         """Delete a channel and every message (and clip) in it. Returns (channel, deleted message rows)."""

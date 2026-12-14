@@ -4,13 +4,13 @@
 ; What it does, all visible in this file:
 ;   * copies disnuts.exe to Program Files\Disnuts (only administrators can change it there, which
 ;     matters because the tunnel service runs it as SYSTEM)
-;   * Start menu + optional desktop shortcut, optional "start with Windows" (this user)
+;   * Start menu + desktop shortcut (no questions: the invite flow is download, open, sign up)
 ;   * registers the disnuts:// link handler (disnuts.exe open-link "<link>", which asks before
 ;     replacing an existing invite)
 ;   * registers and starts the DisnutsTunnel service (disnuts.exe tunnel-service --install), so
 ;     friends never see an admin prompt when they open Disnuts; see SECURITY.md
-;   * opens Disnuts at the end as the normal (not elevated) user, which picks up the invite the
-;     join page copied
+;   * opens Disnuts by itself at the end as the normal (not elevated) user, which picks up the
+;     invite the join page copied and shows the sign-up screen
 ; The uninstaller stops and removes the service, the link handler and the files. Each person's
 ; own settings (%LOCALAPPDATA%\Disnuts) are left alone.
 
@@ -30,6 +30,8 @@ DefaultGroupName=Disnuts
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 DisableReadyPage=yes
+DisableWelcomePage=yes
+DisableFinishedPage=yes
 PrivilegesRequired=admin
 UsedUserAreasWarning=no
 ArchitecturesAllowed=x64compatible
@@ -46,10 +48,6 @@ VersionInfoVersion={#MyVersion}
 VersionInfoProductName=Disnuts
 VersionInfoDescription=Disnuts setup
 
-[Tasks]
-Name: "desktopicon"; Description: "Put Disnuts on the desktop"
-Name: "startup"; Description: "Start Disnuts when Windows starts"; Flags: unchecked
-
 [Files]
 Source: "..\dist\disnuts.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
@@ -57,8 +55,7 @@ Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; DestName: "THIRD-PARTY-NO
 
 [Icons]
 Name: "{autoprograms}\Disnuts"; Filename: "{app}\disnuts.exe"
-Name: "{autodesktop}\Disnuts"; Filename: "{app}\disnuts.exe"; Tasks: desktopicon
-Name: "{userstartup}\Disnuts"; Filename: "{app}\disnuts.exe"; Tasks: startup
+Name: "{autodesktop}\Disnuts"; Filename: "{app}\disnuts.exe"
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\disnuts"; ValueType: string; ValueName: ""; ValueData: "URL:Disnuts invite"; Flags: uninsdeletekey
@@ -68,7 +65,7 @@ Root: HKA; Subkey: "Software\Classes\disnuts\shell\open\command"; ValueType: str
 
 [Run]
 Filename: "{app}\disnuts.exe"; Parameters: "tunnel-service --install"; StatusMsg: "Setting up the Disnuts connection..."; Flags: runhidden waituntilterminated
-Filename: "{app}\disnuts.exe"; Description: "Open Disnuts"; Flags: nowait postinstall runasoriginaluser
+Filename: "{app}\disnuts.exe"; StatusMsg: "Opening Disnuts..."; Flags: nowait runasoriginaluser
 
 [UninstallRun]
 Filename: "{app}\disnuts.exe"; Parameters: "tunnel-service --uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveDisnutsService"

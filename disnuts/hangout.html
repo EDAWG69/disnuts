@@ -137,6 +137,7 @@ function gateMic(raw) {
 let audioCtx = null;
 const peers = new Map();   // id -> peer record
 let watchingId = null;     // peer id whose screen is on stage, or "me"
+let SHARE_MAX = 4;         // people who get one share's video at once (the sharer encodes a copy per viewer)
 
 function status(t) { $("status").textContent = t; }
 function notice(text, err) {
@@ -269,13 +270,15 @@ function leave() {
 
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
 function sendState() {
-  send({ type: "state", mic: micOn && !!micStream, sharing: !!screenStream, screen_stream: screenStream ? screenStream.id : null });
+  send({ type: "state", mic: micOn && !!micStream, sharing: !!screenStream, screen_stream: screenStream ? screenStream.id : null,
+         viewers: screenStream ? viewerCount() : 0 });
 }
 
 // ---- signaling ---------------------------------------------------------------------
 function onServer(msg) {
   if (msg.type === "welcome") {
     myId = msg.id;
+    if (msg.share_max) SHARE_MAX = msg.share_max;
     status("in the call");
     $("leave").disabled = false; $("mic").disabled = false; $("share").disabled = false;
     sendState();
@@ -290,6 +293,7 @@ function onServer(msg) {
     const rec = getPeer(msg.peer.id, msg.peer);
     Object.assign(rec.info, msg.peer);
     if (!rec.info.sharing && watchingId === rec.id) watchingId = null;
+    if (!rec.info.sharing) { rec.sentWant = null; rec.shareFull = false; }
     renderPeople(); renderStage();
   } else if (msg.type === "signal") {
     const rec = getPeer(msg.from);
@@ -304,7 +308,8 @@ function getPeer(id, info) {
   let rec = peers.get(id);
   if (!rec) {
     rec = { id, info: info || { id, name: "?" }, pc: null, polite: false, makingOffer: false, ignoreOffer: false,
-            streams: new Map(), audioEls: new Map(), analysers: new Map(), screenSenders: [], volume: 1, speaking: false };
+            streams: new Map(), audioEls: new Map(), analysers: new Map(), screenSenders: [], volume: 1, speaking: false,
+            screenWant: null, screenSlot: false, wantAt: 0, toldFull: false, sentWant: null, shareFull: false };
     rec.polite = myId < id;   // perfect negotiation: one polite side per pair
     peers.set(id, rec);
   } else if (info) Object.assign(rec.info, info);
@@ -328,11 +333,13 @@ function startPeer(rec) {
   };
   if (micStream) micStream.getAudioTracks().forEach(t => pc.addTrack(t, micStream));
   else pc.addTransceiver("audio", { direction: "recvonly" });
-  if (screenStream) addScreenTo(rec);
+  // no screen here: a share only goes to people who ask for it, at most SHARE_MAX at once
 }
 
-async function onSignal(rec, { description, candidate }) {
+async function onSignal(rec, { description, candidate, screenWant, screenFull }) {
   const pc = rec.pc;
+  if (["full", "preview", "pause", "off"].includes(screenWant)) { onScreenWant(rec, screenWant); return; }
+  if (screenFull === true || screenFull === false) { rec.shareFull = screenFull; renderStage(); return; }
   try {
     if (description) {
       const collision = description.type === "offer" && (rec.makingOffer || pc.signalingState !== "stable");
@@ -382,6 +389,7 @@ function dropPeer(id) {
   rec.audioEls.forEach(el => el.remove());
   peers.delete(id);
   if (watchingId === id) watchingId = null;
+  if (rec.screenSlot) fillSlots();
 }
 
 // ---- mic ---------------------------------------------------------------------------
@@ -409,7 +417,7 @@ async function share() {
   const v = screenStream.getVideoTracks()[0];
   if (v) { v.contentHint = "motion"; v.addEventListener("ended", () => stopShare()); }
   if (!screenStream.getAudioTracks().length) notice("Sharing without sound. To include game sound, tick 'Share audio' in the share dialog (Chrome/Edge: tab or entire screen).");
-  for (const rec of peers.values()) if (rec.pc) addScreenTo(rec);
+  for (const rec of peers.values()) { rec.screenWant = null; rec.screenSlot = false; rec.toldFull = false; }   // watchers ask again
   $("share").textContent = "Stop sharing"; $("share").classList.add("on"); $("quality").disabled = true;
   watchingId = "me";
   sendState(); renderPeople(); renderStage();
@@ -432,12 +440,44 @@ function addScreenTo(rec) {
   }
 }
 
+// spots: the first SHARE_MAX people who ask get the video; the rest wait in line; everyone else gets none
+function viewerCount() { let n = 0; for (const r of peers.values()) if (r.screenSlot) n++; return n; }
+function onScreenWant(rec, w) {
+  const was = rec.screenWant; rec.screenWant = w;
+  if (w !== "off" && (!was || was === "off")) rec.wantAt = Date.now();
+  if (!screenStream) return;
+  if (w === "off") { rec.toldFull = false; if (rec.screenSlot) { revokeSlot(rec); fillSlots(); } return; }
+  if (!rec.screenSlot) fillSlots();
+}
+function grantSlot(rec) {
+  rec.screenSlot = true;
+  if (!rec.screenSenders.length) { addScreenTo(rec); return; }
+  for (const tr of rec.screenSenders) {
+    const t = screenStream.getTracks().find(x => x.kind === tr.receiver.track.kind);
+    try { tr.direction = "sendonly"; tr.sender.replaceTrack(t || null).catch(() => {}); } catch (e) {}
+  }
+}
+function revokeSlot(rec) {
+  rec.screenSlot = false;
+  for (const tr of rec.screenSenders) { try { tr.sender.replaceTrack(null).catch(() => {}); tr.direction = "inactive"; } catch (e) {} }
+}
+function fillSlots() {
+  if (!screenStream) return;
+  const waiting = [...peers.values()].filter(r => !r.screenSlot && r.pc && r.screenWant && r.screenWant !== "off").sort((a, b) => a.wantAt - b.wantAt);
+  let free = SHARE_MAX - viewerCount();
+  for (const r of waiting) {
+    if (free > 0) { free--; grantSlot(r); if (r.toldFull) { r.toldFull = false; send({ type: "signal", to: r.id, data: { screenFull: false } }); } }
+    else if (!r.toldFull) { r.toldFull = true; send({ type: "signal", to: r.id, data: { screenFull: true } }); }
+  }
+  sendState(); renderPeople();
+}
+
 function stopShare(quiet) {
   if (!screenStream) return;
   screenStream.getTracks().forEach(t => t.stop());
   for (const rec of peers.values()) {
     for (const tr of rec.screenSenders) { try { rec.pc.removeTrack(tr.sender); } catch (e) {} }
-    rec.screenSenders = [];
+    rec.screenSenders = []; rec.screenWant = null; rec.screenSlot = false; rec.toldFull = false;
   }
   screenStream = null;
   $("share").textContent = "Share screen"; $("share").classList.remove("on"); $("quality").disabled = false;
@@ -456,14 +496,19 @@ function screenOf(rec) {
 
 function renderStage() {
   if (!watchingId) {   // auto-pick someone who's sharing
-    for (const rec of peers.values()) if (screenOf(rec)) { watchingId = rec.id; break; }
+    for (const rec of peers.values()) if (rec.info.sharing) { watchingId = rec.id; break; }
+  }
+  for (const rec of peers.values()) {   // ask the one on stage for its video; nothing from the rest
+    if (!rec.info.sharing) continue;
+    const w = watchingId === rec.id ? "full" : "off";
+    if (w !== rec.sentWant) { rec.sentWant = w; if (w === "off") rec.shareFull = false; send({ type: "signal", to: rec.id, data: { screenWant: w } }); }
   }
   let stream = null, who = "nobody";
   if (watchingId === "me" && screenStream) { stream = screenStream; who = "you (preview)"; }
   else if (watchingId && peers.get(watchingId)) {
     const rec = peers.get(watchingId);
     stream = screenOf(rec);
-    who = stream ? rec.info.name : rec.info.name + " (waiting for video)";
+    who = stream ? rec.info.name : rec.shareFull ? `${rec.info.name} · Stream full (${SHARE_MAX} watching). You'll start watching when a spot frees up.` : rec.info.name + " (waiting for video)";
   }
   const v = $("screen");
   if (stream) {

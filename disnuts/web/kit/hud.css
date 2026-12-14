@@ -96,6 +96,8 @@
 /* unread count: the only rounded pill in the HUD */
 [data-theme="hud"] .ch .unread { width: 8px; height: 8px; border-radius: 4px; background: var(--accent); }
 [data-theme="hud"] .ch[data-voice]:not(.on):hover .ct::after { content: " · JOIN"; color: var(--accent); }
+[data-theme="hud"] .ch .ct.full { color: var(--warn); }
+[data-theme="hud"] .ch[data-voice]:not(.on):hover .ct.full::after { content: " · FULL"; color: var(--warn); }
 [data-theme="hud"] .ch.add { color: var(--muted); }
 [data-theme="hud"] .chm { background: var(--panel); border-color: var(--line2); color: var(--text2); }
 [data-theme="hud"] .vusers { padding: 2px 0 4px 18px; }

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-OcB8ofgQnqhGMocugYIJKyhV6bdPFHfXiVrM7YRupII='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-QvQwTHQuLlY/qCbKeru/kIJuk5+1DQie0+AN3bNR714='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>You're invited to Disnuts</title>
 <!--
   The invite rides in the #fragment, which browsers never send to any server. This page makes no
@@ -29,7 +29,7 @@ h1{font-size:26px;font-weight:600;margin:0 0 28px}
   <div class="logo" aria-label="Disnuts">DIS<b>/</b>NUTS</div>
   <h1 id="who">You're invited to Disnuts</h1>
   <a class="get" id="get" href="https://github.com/EDAWG69/disnuts/releases/latest/download/DisnutsSetup.exe" rel="noreferrer">Get Disnuts</a>
-  <p class="then">Open it when it finishes downloading.</p>
+  <p class="then" id="then">Open it when it finishes downloading.</p>
   <p class="note">Windows may warn you because it's new: click More info, then Run anyway.</p>
 </main>
 <script>
@@ -48,7 +48,15 @@ h1{font-size:26px;font-weight:600;margin:0 0 28px}
     } catch (e) {}
   }
   copy();
-  document.getElementById("get").addEventListener("click", copy);
+  var get = document.getElementById("get");
+  get.addEventListener("click", copy);
+  // One click from the invite email: the download starts by itself (the button is there if it didn't).
+  // Only once: the invite was just wiped from the address bar, so a reload doesn't download again.
+  if (code) {
+    get.textContent = "Download again";
+    document.getElementById("then").textContent = "Your download has started. Open DisnutsSetup.exe when it finishes.";
+    setTimeout(function () { get.click(); }, 300);
+  }
   // Who sent it: the name is inside the invite, read right here.
   function shown(f) {
     if (typeof f === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(f)) document.getElementById("who").textContent = f + " invited you to Disnuts";

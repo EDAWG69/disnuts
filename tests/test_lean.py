@@ -33,12 +33,18 @@ const W = (o) => Lean.screenWant(Object.assign({ selected: true, open: false, pi
 assert.strictEqual(W({ selected: false }), "off");
 assert.strictEqual(W({}), "preview");
 assert.strictEqual(W({ open: true }), "full");
-assert.strictEqual(W({ open: true, background: true }), "off");
-assert.strictEqual(W({ background: true }), "off");
+assert.strictEqual(W({ open: true, background: true }), "pause");   // keeps its spot, nothing sent
+assert.strictEqual(W({ background: true }), "pause");
 assert.strictEqual(W({ open: true, background: true, pinned: true }), "full");
+// a crowded call (more people than stream spots): no video at all until you click Watch
+assert.strictEqual(W({ crowded: true }), "off");
+assert.strictEqual(W({ crowded: true, background: true }), "off");
+assert.strictEqual(W({ crowded: true, open: true }), "full");
+assert.strictEqual(W({ crowded: true, open: true, background: true }), "pause");
 // encoder per watcher: off really stops it; preview is <= 5 fps and small; full is the share's quality
 const q = { h: 1080, fps: 30, bitrate: 6000000 };
 assert.deepStrictEqual(Lean.encodingFor("off", q), { active: false });
+assert.deepStrictEqual(Lean.encodingFor("pause", q), { active: false });
 const p = Lean.encodingFor("preview", q);
 assert.ok(p.active && p.maxFramerate <= 5 && 1080 / p.scaleResolutionDownBy <= 270 && p.maxBitrate <= 300000);
 const f = Lean.encodingFor("full", q);

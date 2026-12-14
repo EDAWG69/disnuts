@@ -83,6 +83,8 @@ var ME = null;                       // {id, name, is_admin, needs_password, the
 var members = [];                    // [{name, is_admin}]
 var online = [];                     // names with the app open
 var voiceRoster = [];                // [{name, mic, sharing}] from the server
+var VOICE_MAX = 12, SHARE_MAX = 4;   // most people per voice channel / watching one stream (the server says; these are its defaults)
+function chCap(c) { var n = c && c.user_limit | 0; return n > 0 && n < VOICE_MAX ? n : VOICE_MAX; }   // this voice channel's own limit
 var DEFAULT_CHANNELS = ["general", "clips", "plans"];
 var TOPICS = { general: "Hang out. Drop a clip anywhere to share it.", clips: "Uploads stay on the Disnuts server. Full quality, no compression.", plans: "Schedule + loadouts" };
 var channelList = DEFAULT_CHANNELS.slice();
@@ -193,12 +195,13 @@ function inviteSignup(code, name, from) {   // the Disnuts app's first start: st
   var f = $("signupForm");
   $("gateTabs").hidden = true; $("suCode").hidden = true;
   $("suWelcome").hidden = false;
-  $("suWelcome").textContent = (from ? from + " invited you to Disnuts." : "Welcome to Disnuts!") + " Pick a password and a picture.";
-  $("suNote").textContent = "Names: letters, digits, _ . -";
+  $("suWelcome").textContent = (from ? from + " invited you to Disnuts." : "Welcome to Disnuts!") + " Pick a username, a password and a picture.";
+  $("suNote").textContent = "Usernames: letters, digits, _ . -";
   f.elements.code.value = code;
-  if (name) f.elements.name.value = name;
+  f.elements.name.value = "";          // they choose their own (the invite's name is only the inviter's label)
+  f.elements.name.placeholder = name || "";
   if (suPick) suPick.redraw();
-  setTimeout(function () { (name ? f.elements.password : f.elements.name).focus(); }, 0);
+  setTimeout(function () { f.elements.name.focus(); }, 0);
 }
 
 /* ---- avatar picker (sign-up, Settings > Account) ---- */
@@ -420,7 +423,7 @@ function connect() {
       var known = {}; members.forEach(function (x) { known[x.name.toLowerCase()] = 1; });
       if (online.some(function (n) { return !known[n.toLowerCase()]; })) loadMembers();   // someone new signed up
     }
-    else if (m.type === "voice") { voiceRoster = m.peers; renderRail(); renderMembers(); updateReadout(); }
+    else if (m.type === "voice") { voiceRoster = m.peers; if (m.max) VOICE_MAX = m.max; renderRail(); renderMembers(); updateReadout(); }
     else if (m.type === "wall") wallEvent(m);
     else if (m.type === "notice") showNotices([m.notice]);
     else if (m.type === "members") loadMembers();
@@ -531,9 +534,9 @@ function chRow(c) {
     return '<div class="chw" data-cid="' + c.id + '"><button class="ch' + (cur === c.name ? " on" : "") + '" data-ch="' + esc(c.name) + '"' + (c.topic ? ' title="' + esc(c.topic) + '"' : "") +
       '><span class="ico">#</span><span class="nm">' + esc(c.name) + "</span>" + (unread[c.name] && cur !== c.name ? '<span class="unread"></span>' : "") + "</button>" + chMore(c) + "</div>";
   }
-  var here = voiceRoster.filter(function (p) { return peerRoom(p) === c.name; });
+  var cap = chCap(c), here = voiceRoster.filter(function (p) { return peerRoom(p) === c.name; }), full = here.length >= cap;
   return '<div class="chw" data-cid="' + c.id + '"><button class="ch' + (inVoice && vroom === c.name ? " on" : "") + '" data-voice="' + esc(c.name) + '"><span class="ico">' + I.spk +
-    '</span><span class="nm">' + esc(vname(c.name)) + '</span><span class="ct">' + here.length + "/4</span></button>" + chMore(c) + "</div>" +
+    '</span><span class="nm">' + esc(vname(c.name)) + '</span><span class="ct' + (full ? " full" : "") + '"' + (full ? ' title="Full"' : "") + ">" + here.length + "/" + cap + "</span></button>" + chMore(c) + "</div>" +
     (here.length ? '<div class="vusers">' + here.map(vuHTML).join("") + "</div>" : "");
 }
 function grpHead(label, kind, cat) {
@@ -596,6 +599,8 @@ $("chs").addEventListener("contextmenu", function (e) {
 });
 function goVoice(room) {
   if (inVoice && vroom === room) return;
+  var here = voiceRoster.filter(function (p) { return peerRoom(p) === room; }).length, cap = chCap(CHS.find(function (c) { return c.name === room; }));
+  if (here >= cap) { toast(vname(room) + " is full (" + here + "/" + cap + "). Try again when someone leaves."); return; }
   if (inVoice) leaveVoice(true);
   vroom = room; joinVoice();
 }
@@ -692,6 +697,11 @@ function enterSubmits(f, go) {   // Enter in any field saves (forms here have th
 function catOptions(sel) {
   return '<option value="">No category</option>' + CATS.map(function (k) { return '<option value="' + k.id + '"' + (sel === k.id ? " selected" : "") + ">" + esc(k.name) + "</option>"; }).join("");
 }
+function limitOptions(sel) {
+  var o = '<option value="0">No limit (up to ' + VOICE_MAX + ")</option>";
+  for (var n = 1; n < VOICE_MAX; n++) o += '<option value="' + n + '"' + (sel === n ? " selected" : "") + ">" + n + (n === 1 ? " person" : " people") + "</option>";
+  return o;
+}
 function channelDlg(c, kind, catId) {
   if (!c && !canCreate) { toast("Only the host can make channels on this server"); return; }
   kind = c ? c.kind : (kind || "text");
@@ -703,6 +713,7 @@ function channelDlg(c, kind, catId) {
     '<label class="fld">Name<input class="in" name="name" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" required value="' + esc(c ? c.name : "") + '" placeholder="new-channel"></label>' +
     '<label class="fld" id="chTopicF"' + (kind === "voice" ? " hidden" : "") + '>Topic<input class="in" name="topic" maxlength="200" autocomplete="off" value="' + esc(c ? c.topic : "") + '"></label>' +
     '<label class="fld">Category<select class="in" name="cat">' + catOptions(c ? c.category_id : catId) + "</select></label>" +
+    (c && c.kind === "voice" ? '<label class="fld">User limit<select class="in" name="limit">' + limitOptions(c.user_limit | 0) + "</select></label>" : "") +
     '<p class="snote">Names: a-z, 0-9, - and _ (spaces become -).</p><div class="gate-err" id="chErr"></div></form>',
     (c && canManage(c) && c.name !== "general" ? '<button class="btn danger" id="chDel">Delete</button>' : "") +
     '<span class="grow"></span><button class="btn" data-close="1">Cancel</button><button class="btn accent" id="chGo">' + (c ? "Save" : "Create") + "</button>");
@@ -714,6 +725,7 @@ function channelDlg(c, kind, catId) {
     var cat = f.elements.cat.value ? +f.elements.cat.value : null;
     var body = { name: name, category_id: cat };
     if (!c || c.kind === "text") body.topic = f.elements.topic.value;
+    if (c && c.kind === "voice") body.user_limit = +f.elements.limit.value;
     if (!c) body.kind = (f.querySelector("input[name=kind]:checked") || {}).value || "text";
     $("chGo").disabled = true; $("chErr").textContent = "";
     api(c ? "PATCH" : "POST", c ? "/api/channels/" + c.id : "/api/channels", body).then(function (j) {
@@ -1397,15 +1409,18 @@ var Lean = (function () {
   // A window counts as "in the background" when it's minimised/hidden OR just unfocused (the game has focus).
   // Only focus and visibility are used: Disnuts never looks at other processes to guess that a game runs.
   function isBackground(hidden, focused) { return !!hidden || !focused; }
-  // What a watcher asks a sharer to send it: "full", "preview" (small, 5 fps) or "off" (nothing to decode).
+  // What a watcher asks a sharer to send it: "full", "preview" (small, 5 fps), "pause" (keep my spot, send nothing
+  // for now) or "off" (not watching: no video at all, the spot goes to someone else).
+  // crowded = more people could watch than a stream has spots: then only an explicit Watch asks for video.
   function screenWant(o) {
     if (!o.selected) return "off";
-    if (o.background && !o.pinned) return "off";
+    if (o.crowded && !o.open) return "off";
+    if (o.background && !o.pinned) return "pause";
     return o.open ? "full" : "preview";
   }
   // Encoder settings a sharer uses for one watcher. q = { h, fps, bitrate } of the share.
   function encodingFor(want, q) {
-    if (want === "off") return { active: false };
+    if (want === "off" || want === "pause") return { active: false };
     if (want === "preview") return { active: true, maxFramerate: 5, scaleResolutionDownBy: Math.max(1, Math.round((q.h || 1080) / 270)), maxBitrate: 250000 };
     return { active: true, maxFramerate: q.fps, scaleResolutionDownBy: 1, maxBitrate: q.bitrate };
   }
@@ -2172,12 +2187,18 @@ document.addEventListener("pointerdown", function () { if (!$("soundBar").hidden
 
 /* ---------------------------------------------------------------- signaling + peers */
 function vsend(o) { if (vws && vws.readyState === 1) vws.send(JSON.stringify(o)); }
-function sendState() { vsend({ type: "state", mic: micOn && !deaf && micState === "ok", sharing: !!screenStream, screen_stream: screenStream ? screenStream.id : null }); }
+var sentViewers = 0;
+function sendState() {
+  sentViewers = screenStream ? viewerCount() : 0;
+  vsend({ type: "state", mic: micOn && !deaf && micState === "ok", sharing: !!screenStream, screen_stream: screenStream ? screenStream.id : null, viewers: sentViewers });
+}
 
 function onVoice(msg) {
   if (msg.type === "welcome") {
     var again = voiceState === "reconnecting";
     myId = msg.id; vRetry = 0;
+    if (msg.voice_max) VOICE_MAX = msg.voice_max;
+    if (msg.share_max) SHARE_MAX = msg.share_max;
     setVoiceState("connected");
     if (!voiceStart) voiceStart = Date.now();
     if (!clockTimer) clockTimer = setInterval(function () { if (bgNow) return; $("vTimer").textContent = ("0" + fmtDur((Date.now() - voiceStart) / 1000)).slice(-5); }, 1000);
@@ -2189,9 +2210,10 @@ function onVoice(msg) {
   } else if (msg.type === "peer-joined") { getPeer(msg.peer.id, msg.peer); sfx("peerJoin"); dbg(msg.peer.name + " joined voice"); renderTiles(); }
   else if (msg.type === "peer-left") { if (peers.has(msg.id)) { sfx("peerLeave"); dbg(peers.get(msg.id).info.name + " left voice"); } dropPeer(msg.id); renderTiles(); }
   else if (msg.type === "state") {
-    var rec = getPeer(msg.peer.id, msg.peer), was = !!rec.info.sharing;
+    var rec = getPeer(msg.peer.id), was = !!rec.info.sharing;   // read before the new state is merged in
     Object.assign(rec.info, msg.peer);
     if (!was && rec.info.sharing) { sfx("streamStart"); delete streamClosed[rec.id]; delete streamOpen[rec.id]; }
+    if (!rec.info.sharing) rec.shareFull = false;
     if (!rec.info.sharing && watchingId === rec.id) watchingId = null;
     renderTiles();
   } else if (msg.type === "signal") {
@@ -2206,7 +2228,8 @@ function getPeer(id, info) {
   var rec = peers.get(id);
   if (!rec) {
     rec = { id: id, info: info || { id: id, name: "?" }, pc: null, polite: myId < id, makingOffer: false, ignoreOffer: false,
-            streams: new Map(), audioEls: new Map(), analysers: new Map(), screenSenders: [], stats: null, prevStats: null };
+            streams: new Map(), audioEls: new Map(), analysers: new Map(), screenSenders: [], stats: null, prevStats: null,
+            screenSlot: false, wantAt: 0, toldFull: false, shareFull: false };
     peers.set(id, rec);
   } else if (info) Object.assign(rec.info, info);
   return rec;
@@ -2237,7 +2260,7 @@ function startPeer(rec) {
     renderTiles();
   };
   pc.addTrack(sendStream.getAudioTracks()[0], sendStream);   // always there, even before (or without) a mic
-  if (screenStream) addScreenTo(rec);
+  // no screen here: a share only goes to people who ask for it (screenWant), at most SHARE_MAX at once
 }
 function mungeOpus(sdp) {   // advanced audio options; applied to the remote description, which configures *our* encoder
   var a = S.adv, m = /a=rtpmap:(\d+) opus\/48000/i.exec(sdp);
@@ -2277,8 +2300,10 @@ function onSignal(rec, d) {
     }).catch(function (e) { dbg("signal failed: " + e.message); });
   } else if (d.candidate !== undefined) {
     pc.addIceCandidate(d.candidate).catch(function (e) { if (!rec.ignoreOffer) dbg("candidate failed: " + e.message); });
-  } else if (d.screenWant === "full" || d.screenWant === "preview" || d.screenWant === "off") {
-    rec.screenWant = d.screenWant; applyScreenWant(rec);
+  } else if (d.screenWant === "full" || d.screenWant === "preview" || d.screenWant === "pause" || d.screenWant === "off") {
+    onScreenWant(rec, d.screenWant);
+  } else if (d.screenFull === true || d.screenFull === false) {   // from a sharer: in line for a spot, or got one
+    rec.shareFull = d.screenFull; renderTiles();
   }
 }
 function volOf(name) { var v = S.volumes[nameKey(name)]; return typeof v === "number" ? v : 1; }
@@ -2327,6 +2352,7 @@ function dropPeer(id) {
   rec.streams.clear(); rec.analysers.clear(); rec.audioEls.clear();
   peers.delete(id);
   if (watchingId === id) watchingId = null;
+  if (rec.screenSlot) fillSlots();   // they were watching my share: their spot goes to the next in line
 }
 
 /* ---------------------------------------------------------------- screen share */
@@ -2423,7 +2449,7 @@ function startShare() {
     var v = st.getVideoTracks()[0];
     if (v) { v.contentHint = S.adv.contentHint; v.addEventListener("ended", function () { stopShare(); }); }
     if (!st.getAudioTracks().length) toast("Sharing without sound. Turn on system audio in the share dialog for game sound.");
-    peers.forEach(function (rec) { if (rec.pc) addScreenTo(rec); });
+    peers.forEach(function (rec) { rec.screenWant = null; rec.screenSlot = false; rec.toldFull = false; });   // watchers ask again
     watchingId = "me";
     sfx("shareStart"); dbg("sharing " + qualityLabel());
     sendState(); syncCtrls(); renderTiles();
@@ -2456,6 +2482,42 @@ function addScreenTo(rec) {
   });
   if (rec.screenWant) applyScreenWant(rec);
 }
+/* Spots on a share: the sharer encodes one copy per viewer, so only SHARE_MAX people get the video at once.
+   People ask (screenWant); the first SHARE_MAX get it, the rest wait in line and get it when a spot frees up.
+   Everyone else gets no video for it at all (no encode here, nothing to decode there): voice only. */
+function viewerCount() { var n = 0; peers.forEach(function (r) { if (r.screenSlot) n++; }); return n; }
+function onScreenWant(rec, w) {
+  var was = rec.screenWant; rec.screenWant = w;
+  if (w !== "off" && (!was || was === "off")) rec.wantAt = Date.now();
+  if (!screenStream) return;
+  if (w === "off") { rec.toldFull = false; if (rec.screenSlot) { revokeSlot(rec); fillSlots(); } return; }
+  if (rec.screenSlot) applyScreenWant(rec); else fillSlots();
+}
+function grantSlot(rec) {
+  rec.screenSlot = true;
+  if (!rec.screenSenders.length) { addScreenTo(rec); return; }
+  rec.screenSenders.forEach(function (tr) {   // a spot given back: the same senders start again (no new m-lines)
+    var kind = tr.receiver.track.kind, t = screenStream.getTracks().filter(function (x) { return x.kind === kind; })[0];
+    try { tr.direction = "sendonly"; tr.sender.replaceTrack(t || null).catch(function () {}); } catch (_) {}
+  });
+  applyScreenWant(rec);
+}
+function revokeSlot(rec) {   // stop sending to them: the encoder for this copy stops and their side loses the video track
+  rec.screenSlot = false;
+  rec.screenSenders.forEach(function (tr) { try { tr.sender.replaceTrack(null).catch(function () {}); tr.direction = "inactive"; } catch (_) {} });
+}
+function fillSlots() {   // hand free spots to whoever has waited longest; tell the rest they're in line
+  if (!screenStream) return;
+  var waiting = [];
+  peers.forEach(function (r) { if (!r.screenSlot && r.pc && r.screenWant && r.screenWant !== "off") waiting.push(r); });
+  waiting.sort(function (a, b) { return a.wantAt - b.wantAt; });
+  var free = SHARE_MAX - viewerCount();
+  waiting.forEach(function (r) {
+    if (free > 0) { free--; grantSlot(r); if (r.toldFull) { r.toldFull = false; vsend({ type: "signal", to: r.id, data: { screenFull: false } }); } }
+    else if (!r.toldFull) { r.toldFull = true; vsend({ type: "signal", to: r.id, data: { screenFull: true } }); }
+  });
+  if (viewerCount() !== sentViewers) { sendState(); renderTiles(); }
+}
 function applyScreenWant(rec) {   // a watcher said what it needs: full, a 5 fps preview, or nothing (encoder idles)
   if (!screenStream || !rec.screenWant) return;
   var enc = Lean.encodingFor(rec.screenWant, screenStream.quality);
@@ -2464,7 +2526,7 @@ function applyScreenWant(rec) {   // a watcher said what it needs: full, a 5 fps
     try {
       var p = tr.sender.getParameters(); if (!p.encodings || !p.encodings[0]) return;
       if (tk.kind === "video") Object.keys(enc).forEach(function (k) { p.encodings[0][k] = enc[k]; });
-      else p.encodings[0].active = rec.screenWant !== "off";
+      else p.encodings[0].active = rec.screenWant === "full" || rec.screenWant === "preview";
       tr.sender.setParameters(p).catch(function (e) { dbg("stream quality for " + rec.info.name + ": " + e.message); });
     } catch (_) {}
   });
@@ -2472,9 +2534,10 @@ function applyScreenWant(rec) {   // a watcher said what it needs: full, a 5 fps
 function syncWants() {   // watcher side: tell each sharer what we need from them right now
   peers.forEach(function (rec) {
     if (!rec.info.sharing) { rec.sentWant = null; return; }
-    var w = Lean.screenWant({ selected: watchingId === rec.id, open: !!streamOpen[rec.id] || S.perf.autoOpen,
+    var crowded = peers.size > SHARE_MAX;   // more could watch than there are spots: only an explicit Watch asks for video
+    var w = Lean.screenWant({ selected: watchingId === rec.id, open: !!streamOpen[rec.id] || (S.perf.autoOpen && !crowded), crowded: crowded,
                               pinned: !!streamPinned[rec.id] || S.perf.keepPlaying, background: bgNow });
-    if (w !== rec.sentWant && vws && vws.readyState === 1) { rec.sentWant = w; vsend({ type: "signal", to: rec.id, data: { screenWant: w } }); }
+    if (w !== rec.sentWant && vws && vws.readyState === 1) { rec.sentWant = w; if (w === "off") rec.shareFull = false; vsend({ type: "signal", to: rec.id, data: { screenWant: w } }); }
   });
 }
 function stopShare(quiet) {
@@ -2482,7 +2545,7 @@ function stopShare(quiet) {
   stopTracks(screenStream);
   peers.forEach(function (rec) { rec.screenSenders.forEach(function (tr) { try { rec.pc.removeTrack(tr.sender); } catch (_) {} }); rec.screenSenders = []; });
   screenStream = null;   // the senders are gone, so the encoder stops now
-  peers.forEach(function (rec) { rec.screenWant = null; });
+  peers.forEach(function (rec) { rec.screenWant = null; rec.screenSlot = false; rec.toldFull = false; });
   if (watchingId === "me") watchingId = null;
   if (!quiet) { sendState(); sfx("shareStop"); }
   syncCtrls(); renderTiles();
@@ -2526,18 +2589,20 @@ document.addEventListener("fullscreenchange", function () {
 function renderTiles() {
   if (!inVoice) return;
   if (watchingId && watchingId !== "me" && !(peers.get(watchingId) && peers.get(watchingId).info.sharing)) watchingId = null;
-  if (!watchingId) peers.forEach(function (rec) { if (!watchingId && !streamClosed[rec.id] && screenOf(rec)) watchingId = rec.id; });
-  var stream = null, who = "";
-  if (watchingId === "me" && screenStream) { stream = screenStream; who = "You're sharing"; }
+  if (!watchingId) peers.forEach(function (rec) { if (!watchingId && !streamClosed[rec.id] && rec.info.sharing) watchingId = rec.id; });
+  var stream = null, who = "", note = "", crowded = peers.size > SHARE_MAX;
+  var peerStream = watchingId && watchingId !== "me", opened = peerStream && (streamOpen[watchingId] || (S.perf.autoOpen && !crowded));
+  if (watchingId === "me" && screenStream) { stream = screenStream; who = "You're sharing · " + viewerCount() + "/" + SHARE_MAX + " watching"; }
   else if (watchingId && peers.get(watchingId)) {
-    var r = peers.get(watchingId); stream = screenOf(r);
-    who = dn(r.info.name) + (stream ? " is sharing" : " (waiting for video)");
+    var r = peers.get(watchingId), nv = r.info.viewers || 0; stream = screenOf(r);
+    who = dn(r.info.name) + (stream || (crowded && !opened) || r.shareFull ? " is sharing" : " (waiting for video)");
+    if (!stream && opened && r.shareFull) note = '<b>Stream full (' + SHARE_MAX + ' watching)</b>You\'ll start watching when a spot frees up.';
+    else if (!stream && crowded && !opened) note = nv >= SHARE_MAX ? '<b>Stream full (' + nv + ' watching)</b>Click Watch stream to get the next free spot.' : "<b>" + nv + " of " + SHARE_MAX + " watching</b>";
   }
   var h = "", myMic = micOn && !deaf && micState === "ok";
-  var peerStream = watchingId && watchingId !== "me", opened = peerStream && (streamOpen[watchingId] || S.perf.autoOpen);
   var paused = bgNow && !streamKeepsPlaying();
   if (watchingId) h += '<div class="tile screen' + (paused ? " still" : "") + '" id="screenTile" title="Double-click for fullscreen"><span class="cap"><span class="live">LIVE</span>' + esc(who) + (watchingId === "me" && screenStream ? '<span class="qtag">' + esc(shareTag()) + "</span>" : "") +
-    (peerStream && !opened ? " · preview" : "") + "</span>" +
+    (peerStream && !opened && !crowded ? " · preview" : "") + "</span>" + (note ? '<span class="sfull">' + note + "</span>" : "") +
     '<span class="sbtns">' + (peerStream && !opened ? '<button class="watch" data-open="' + esc(watchingId) + '">WATCH STREAM</button>' : "") +
     (peerStream ? '<button class="watch' + (streamPinned[watchingId] ? " on" : "") + '" data-pin="' + esc(watchingId) + '" title="Keep playing while Disnuts is in the background">' + (streamPinned[watchingId] ? "PINNED" : "PIN") + "</button>" : "") +
     '<button class="watch" data-closestream="' + esc(watchingId) + '" title="Stop watching">CLOSE</button></span>' + viewBtns() +
@@ -2554,7 +2619,7 @@ function renderTiles() {
     h += '<div class="tile" data-tile="' + esc(u.id) + '">' + avHTML(u.name, "big", ' data-talk="' + esc(u.id) + '"') +
       '<span class="cap' + (u.mic ? "" : " muted") + '">' + esc(dn(u.name)) + (u.self ? " (you)" : "") + esc(st) + (lm ? " · muted by you" : "") + flags + "</span>" +
       (u.self && u.sharing ? '<span class="qtag own" title="Your share quality">' + esc(shareTag()) + "</span>" : "") +
-      (u.sharing && watchingId !== u.id ? '<button class="watch" data-watch="' + esc(u.id) + '">' + (u.self ? "PREVIEW" : "WATCH") + "</button>" : "") +
+      (u.sharing && watchingId !== u.id ? '<button class="watch" data-watch="' + esc(u.id) + '"' + (u.rec && (u.rec.info.viewers || 0) >= SHARE_MAX ? ' title="Stream full (' + SHARE_MAX + ' watching)"' : "") + ">" + (u.self ? "PREVIEW" : "WATCH") + "</button>" : "") +
       (S.adv.statsOverlay && u.rec ? '<span class="stats" data-stats="' + esc(u.id) + '">' + esc(statsText(u.rec)) + "</span>" : "") +
       (u.rec ? '<input class="vol" type="range" min="0" max="1" step="0.05" value="' + volOf(u.name) + '" data-vol="' + esc(u.id) + '" title="Volume for ' + esc(dn(u.name)) + ' (only for you)">' : "") + "</div>";
   });
@@ -3731,6 +3796,7 @@ window.__disnuts = {
   get sinks() { var o = []; peers.forEach(function (r) { r.audioEls.forEach(function (el) { o.push(el.sinkId || ""); }); }); return o; },
   get volumes() { var o = []; peers.forEach(function (r) { r.audioEls.forEach(function (el) { o.push(el.volume); }); }); return o; },
   // read by kit/hud.js (the HUD look's mic meter and voice card)
+  get viewers() { return screenStream ? viewerCount() : 0; },
   get sharing() { return screenStream ? { fps: screenStream.quality.fps, w: screenStream.quality.w, bitrate: screenStream.quality.bitrate, tag: screenStream.tag } : null; },
   get micOn() { return micOn; }, get deaf() { return deaf; }, get micLevel() { return lastLevel; }, get background() { return bgNow; },
   fgEvery: fgEvery, dn: function (n) { return dn(n); }

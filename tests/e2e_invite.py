@@ -147,7 +147,7 @@ def main():
             assert st2 == 410 and j2["error"] == "This invite was already used. Ask bob for a new link.", j2
             carol = page()
             carol.goto(url)
-            expect(carol.locator("#suWelcome")).to_have_text("bob invited you to Disnuts. Pick a password and a picture.")
+            expect(carol.locator("#suWelcome")).to_have_text("bob invited you to Disnuts. Pick a username, a password and a picture.")
             expect(carol.locator("#suCode")).to_be_hidden(); expect(carol.locator("#gateTabs")).to_be_hidden()
             expect(carol.locator("#signupForm [name=name]")).to_have_value("carol")
             assert "#" not in carol.url, carol.url        # the ticket is wiped from the address bar

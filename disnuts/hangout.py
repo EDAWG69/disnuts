@@ -1,4 +1,4 @@
-"""Hangout: voice + screen share in the browser (WebRTC mesh, 2-4 people).
+"""Hangout: voice + screen share in the browser (WebRTC mesh, up to 12 people, 4 watching each stream).
 
 The server only does three things here:
   * serves the page at /hangout (one self-contained HTML file, no CDN),
@@ -18,10 +18,17 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+from .db import MAX_VOICE  # most people in one voice channel (mesh); each channel can set fewer
+
 CODE_SECONDS = 120          # one-time link lifetime (disnuts hangout)
 HOST_CODE_SECONDS = 30 * 60  # links the host makes for a friend (disnuts hangout --for NAME)
 SESSION_SECONDS = 12 * 3600  # browser session lifetime
-MAX_PEERS = 4
+MAX_SHARE_VIEWERS = 4  # people watching one screen share (the sharer encodes one copy per viewer)
+
+
+def voice_full_msg(room: str | None = None, limit: int = MAX_VOICE) -> str:
+    where = room or "Voice"
+    return f"{where} is full ({limit}/{limit}). Try again when someone leaves."
 
 
 class HangoutState:
@@ -45,16 +52,17 @@ class HangoutState:
 
 
 class Peer:
-    __slots__ = ("id", "ws", "user_id", "name", "mic", "sharing", "screen_stream", "room")
+    __slots__ = ("id", "ws", "user_id", "name", "mic", "sharing", "screen_stream", "room", "viewers")
 
     def __init__(self, ws, user_id, name, room="squad"):
         self.id = secrets.token_hex(6)
         self.ws, self.user_id, self.name, self.room = ws, user_id, name, room
         self.mic, self.sharing, self.screen_stream = True, False, None
+        self.viewers = 0   # how many people watch this peer's share (the sharer counts and reports it)
 
     def info(self):
         return {"id": self.id, "name": self.name, "mic": self.mic, "sharing": self.sharing,
-                "screen_stream": self.screen_stream}
+                "screen_stream": self.screen_stream, "viewers": self.viewers}
 
 
 HANGOUT_KEY = web.AppKey("hangout", HangoutState)
@@ -103,8 +111,9 @@ async def make_session(request):
 
 def voice_msg(app) -> dict:
     """Who is in which voice channel (for the web app's channel list): names, room and mic/share flags only."""
-    return {"type": "voice", "peers": [{"name": p.name, "mic": p.mic, "sharing": p.sharing, "room": p.room}
-                                       for p in app[HANGOUT_KEY].peers.values()]}
+    return {"type": "voice", "max": MAX_VOICE,
+            "peers": [{"name": p.name, "mic": p.mic, "sharing": p.sharing, "room": p.room}
+                      for p in app[HANGOUT_KEY].peers.values()]}
 
 
 def pick_room(db, wanted: str | None) -> str | None:
@@ -153,14 +162,17 @@ async def ws_handler(request):
         await ws.send_json({"type": "error", "error": "that voice channel is gone"})
         await ws.close()
         return ws
-    if sum(1 for p in st.peers.values() if p.room == room) >= MAX_PEERS:
-        await ws.send_json({"type": "error", "error": f"{room} is full ({MAX_PEERS} people max)"})
+    db = request.app[DB_KEY]
+    limit = db.voice_limit(db.channel(room))
+    if sum(1 for p in st.peers.values() if p.room == room) >= limit:
+        await ws.send_json({"type": "error", "error": voice_full_msg(room, limit)})
         await ws.close()
         return ws
     peer = Peer(ws, sess[0], sess[1], room)
     others = [p.info() for p in st.peers.values() if p.room == room]
     st.peers[peer.id] = peer
-    await _send(peer, {"type": "welcome", "id": peer.id, "name": peer.name, "peers": others, "room": room})
+    await _send(peer, {"type": "welcome", "id": peer.id, "name": peer.name, "peers": others, "room": room,
+                       "voice_max": MAX_VOICE, "share_max": MAX_SHARE_VIEWERS})
     await _broadcast(st, {"type": "peer-joined", "peer": peer.info()}, skip=peer.id, room=room)
     await _voice_changed(request.app)
     try:
@@ -181,6 +193,10 @@ async def ws_handler(request):
                 peer.sharing = bool(data.get("sharing", peer.sharing))
                 ss = data.get("screen_stream")
                 peer.screen_stream = str(ss)[:100] if ss and peer.sharing else None
+                try:
+                    peer.viewers = max(0, min(MAX_VOICE, int(data.get("viewers", 0)))) if peer.sharing else 0
+                except (TypeError, ValueError):
+                    peer.viewers = 0
                 await _broadcast(st, {"type": "state", "peer": peer.info()}, skip=peer.id, room=peer.room)
                 await _voice_changed(request.app)
             elif kind == "ping":
