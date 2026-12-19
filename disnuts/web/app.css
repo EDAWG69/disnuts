@@ -85,7 +85,9 @@ svg{display:block}
 .dock .conn{padding:8px 12px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line)}
 .dock .conn .t{font:12px/1.2 var(--mono);color:var(--ok)}
 .dock .conn .s{font:11px/1.2 var(--mono);color:var(--muted)}
-.ctrls{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--line)}
+.ctrls{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;border-bottom:1px solid var(--line)}
+.ctrl[hidden]{display:none!important}
+.ctrl.ovoff{color:var(--muted)}
 .ctrl{height:38px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-right:1px solid var(--line);color:var(--text2)}
 .ctrl:last-child{border-right:0}
 .ctrl svg{width:16px;height:16px}
@@ -777,3 +779,65 @@ html.bg *,html.bg *::before,html.bg *::after{animation:none!important;transition
 .tile.screen .sfull{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:80%;text-align:center;font:12px/1.5 var(--mono);color:var(--text2);background:var(--bg0);border:1px solid var(--line);padding:10px 14px}
 .tile.screen .sfull b{display:block;color:var(--text);font-size:13px;margin-bottom:2px}
 .ch .ct.full{color:var(--warn)}
+
+/* =====================================================================
+   Responsive layout (Dec 14, 2026): the window reflows at every size from 760 px to ultrawide.
+   Columns grow a little on big screens; below 1180 px People (the right column) becomes a
+   drawer opened from the chat header, so the chat never gets squeezed; below 760 the channels
+   are a drawer too. Same look, only the layout moves.
+   ===================================================================== */
+:root{--rail-w:clamp(240px,13vw,320px);--side-w:clamp(232px,12.1vw,300px);--drawer-top:40px}
+.app{grid-template-columns:56px var(--rail-w) minmax(0,1fr) var(--side-w)}
+.main,.rail,.side{min-width:0}
+/* long words and links wrap inside the chat instead of pushing it wider */
+.msg{grid-template-columns:34px minmax(0,1fr)}
+.msg .txt{overflow-wrap:anywhere}
+.chead{min-width:0}
+.chead .h{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+.people-btn{display:none;flex:none;width:30px;height:26px;align-items:center;justify-content:center;border:1px solid var(--line2);background:var(--bg2);color:var(--text2)}
+.people-btn svg{width:15px;height:15px}
+.people-btn:hover,.people-btn[aria-expanded="true"]{border-color:var(--accent);color:var(--text)}
+@media (max-width:1180px){
+  .app{grid-template-columns:56px var(--rail-w) minmax(0,1fr)}
+  .side{display:flex;position:fixed;top:var(--drawer-top);right:0;bottom:0;width:min(var(--side-w),86vw);z-index:40;
+    transform:translateX(calc(100% + 24px));transition:transform .16s ease-out;box-shadow:none}  /* +24: the stall hinges hang off its edge */
+  .app.people .side{transform:none;box-shadow:-6px 0 0 rgba(0,0,0,.35)}
+  .app.people .navscrim{display:block;inset:var(--drawer-top) 0 0 0}
+  .people-btn{display:inline-flex}
+  .ro-mini{display:inline-flex;align-items:center;gap:6px;color:var(--text2);border:1px solid var(--line);background:var(--deep);padding:3px 6px;margin-top:-3px;white-space:nowrap}
+  .ro-mini .dot{width:6px;height:6px}
+}
+@media (max-width:1080px){
+  :root{--rail-w:240px}
+  .app{grid-template-columns:56px var(--rail-w) minmax(0,1fr)}
+}
+@media (max-width:900px){
+  .top .status .lat,.top .sep{display:none}
+}
+@media (max-width:760px){
+  .app{grid-template-columns:minmax(0,1fr)}
+  .side{width:min(280px,86vw)}
+  /* the channel drawer sits right of the server strip: slide it past the strip too, or 56 px of it shows over the chat */
+  .app:not(.nav) .rail{transform:translateX(calc(-100% - 60px))}
+}
+/* settings: the rows wrap instead of squeezing their labels; sliders and key boxes shrink a little */
+.set{width:min(940px,100%)}
+.set-body{container-type:inline-size;min-width:0}
+.srow input[type=range]{width:clamp(120px,22cqi,180px)}
+.prow input[type=range]{width:clamp(110px,20cqi,160px)}
+.kbd{min-width:clamp(110px,22cqi,150px)}
+.srow select,.set-body select{max-width:min(280px,100%)}
+@container (max-width:560px){
+  .srow{flex-wrap:wrap}
+  .srow .sl{flex:1 1 100%}
+  .srow .sctl{flex-wrap:wrap;margin-left:auto}
+  .prow{flex-wrap:wrap}
+  .prow .n{flex:1 1 100%}
+}
+@media (max-width:760px){
+  .set-scrim{padding:0}
+  .set{width:100%;height:100%}
+  .set-nav{padding-right:44px}
+}
+/* dialogs and pop-ups never wider than the window */
+.dlg,.dlg.wide,.sqpop,.pmenu{max-width:calc(100vw - 16px)}

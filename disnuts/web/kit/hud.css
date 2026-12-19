@@ -171,7 +171,7 @@
 [data-theme="hud"] .pres { width: 9px; height: 9px; border-radius: 50%; background: var(--text); flex: none; }
 [data-theme="hud"] .acct-menu { top: auto; bottom: calc(100% + 10px); left: -44px; right: auto; min-width: 210px; padding: 4px 0; }
 [data-theme="hud"] .acct-menu::after { bottom: -6px; left: 54px; border-left: 0; border-top: 0; }
-[data-theme="hud"] .hud-btns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 4px 12px 12px; }
+[data-theme="hud"] .hud-btns { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; padding: 4px 12px 12px; }
 [data-theme="hud"] .hud-btns .ctrl, [data-theme="hud"] .hud-btns #gearBtn { height: 36px; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 0;
   border: 1px solid var(--accent); background: var(--panel); color: var(--accent); box-shadow: var(--shadow); padding: 0; }
 [data-theme="hud"] .hud-btns .ctrl span:last-child, [data-theme="hud"] .hud-btns #gearBtn span { display: none; }
@@ -180,6 +180,8 @@
 [data-theme="hud"] .hud-btns .ctrl:hover, [data-theme="hud"] .hud-btns #gearBtn:hover { background: #2a1d0b; }
 [data-theme="hud"] .hud-btns .ctrl.on { border-color: var(--warn); color: var(--warn-text); background: #1e0a06; }
 [data-theme="hud"] .dock[hidden] ~ .hud-btns .ctrl { opacity: .55; }
+[data-theme="hud"] .hud-btns #ovBtn { opacity: 1; }   /* works in or out of voice */
+[data-theme="hud"] .hud-btns #ovBtn.ovoff { opacity: .55; }
 
 /* ---------- middle: chat over the blurred stall ---------- */
 [data-theme="hud"] .main { position: relative; margin: 14px; background: rgba(12, 9, 4, .78); border: 1px solid #2a1d0b; box-shadow: 0 0 0 1px #000; min-height: 0; }
@@ -488,3 +490,38 @@
 [data-theme="hud"] .sq-go:hover { background: #ffc766; }
 [data-theme="hud"] .sq-set:hover { color: var(--accent); }
 [data-theme="hud"] .qtag { background: var(--panel); color: var(--accent); border-color: var(--accent-dim); }
+
+/* ---- responsive layout (Dec 14, 2026): see the matching block at the end of app.css ---- */
+[data-theme="hud"] { --rail-w: clamp(236px, 13.4vw, 320px); --side-w: clamp(240px, 13.4vw, 320px); --drawer-top: 0px; }
+[data-theme="hud"] .app { grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--side-w); }
+[data-theme="hud"].multi-srv .app { grid-template-columns: 56px var(--rail-w) minmax(0, 1fr) var(--side-w); }
+[data-theme="hud"] .side-hd .btn { white-space: nowrap; }
+[data-theme="hud"] .vu-leds { flex: 0 1 auto; min-width: 0; }
+[data-theme="hud"] .vu-leds i { flex: 0 1 6px; min-width: 3px; }
+[data-theme="hud"] .vu-t { flex: none; }
+[data-theme="hud"] .people-btn { background: var(--panel); border-color: var(--line2); color: var(--accent); }
+[data-theme="hud"] .people-btn:hover, [data-theme="hud"] .people-btn[aria-expanded="true"] { border-color: var(--accent); background: var(--av-e); }
+[data-theme="hud"] .set-body { padding: clamp(18px, 3vw, 28px) clamp(20px, 4vw, 72px) 40px clamp(18px, 3vw, 40px); }
+@media (max-width: 1180px) {
+  [data-theme="hud"] .app { grid-template-columns: var(--rail-w) minmax(0, 1fr); }
+  [data-theme="hud"].multi-srv .app { grid-template-columns: 56px var(--rail-w) minmax(0, 1fr); }
+  [data-theme="hud"] .side { display: flex; position: fixed; border-left: 1px solid var(--accent); }
+  [data-theme="hud"] .main { margin: 10px; }
+}
+@media (max-width: 1080px) {
+  [data-theme="hud"] { --rail-w: 236px; }
+}
+@media (max-width: 760px) {
+  [data-theme="hud"] { --drawer-top: 44px; }
+  [data-theme="hud"] .app, [data-theme="hud"].multi-srv .app { grid-template-columns: minmax(0, 1fr); }
+  [data-theme="hud"] .rail { position: fixed; }
+  [data-theme="hud"]:not(.multi-srv) .rail { left: 0; width: min(280px, 86vw); }
+  [data-theme="hud"] .main { margin: 0; }
+  [data-theme="hud"] .set { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  [data-theme="hud"] .set-nav { border-right: 0; border-bottom: 2px solid var(--accent); }
+  [data-theme="hud"] .set-nav button { border-left: 0; border-bottom: 2px solid transparent; }
+  [data-theme="hud"] .set-nav button.on { border-bottom-color: var(--accent); }
+  [data-theme="hud"] .set-body { padding: 16px 16px 32px; }
+  [data-theme="hud"] .set-nav { padding-right: 48px; }
+  [data-theme="hud"] .set-x { top: 6px; right: 8px; }
+}

@@ -110,7 +110,7 @@ def test_connect_opens_the_webview_window(friend, monkeypatch):
     from disnuts import webshell
     seen = {}
     monkeypatch.setattr(aw, "choose_window", lambda force=False, **k: (aw.WEBVIEW, "test"))
-    monkeypatch.setattr(webshell, "run_shell", lambda spec, instance=None: seen.setdefault("spec", spec) and aw.ShellResult())
+    monkeypatch.setattr(webshell, "run_shell", lambda spec, updater=None, instance=None: seen.setdefault("spec", spec) and aw.ShellResult())
     assert connect.connect() == 0
     spec = seen["spec"]
     assert spec.pin == "PIN=" and spec.server_url == PROFILE["server_url"] and spec.url.startswith(PROFILE["server_url"])
@@ -121,7 +121,7 @@ def test_connect_opens_the_webview_window(friend, monkeypatch):
 def test_connect_falls_back_when_webview2_fails(friend, monkeypatch):
     from disnuts import webshell
 
-    def boom(spec, instance=None):
+    def boom(spec, updater=None, instance=None):
         raise webshell.ShellUnavailable("no runtime")
     monkeypatch.setattr(aw, "choose_window", lambda force=False, **k: (aw.WEBVIEW, "test"))
     monkeypatch.setattr(webshell, "run_shell", boom)
@@ -293,3 +293,38 @@ def test_shell_reports_page_state_and_update_label(monkeypatch):
     assert sh.state.in_voice and sh.state.muted and sh.update_label is None
     sh.on_page_state({"inVoice": False, "server": "1.1.0"})
     assert sh.update_label == "Update to 1.1.0" and not sh.state.in_voice
+
+
+def test_window_opens_at_80_percent_of_the_work_area_centred():
+    # 1920x1080 screen with a 48 px taskbar at 100%; 2560x1440 at 150% (physical pixels)
+    assert aw.initial_bounds((0, 0, 1920, 1032), (760, 520)) == (192, 103, 1536, 826)
+    x, y, w, h = aw.initial_bounds((0, 0, 3840, 2088), (1140, 780))
+    assert (w, h) == (3072, 1670) and x == (3840 - 3072) // 2 and y == (2088 - 1670) // 2
+    # a second monitor to the left
+    assert aw.initial_bounds((-1920, 0, 1920, 1040), (760, 520))[0] == -1920 + 192
+
+
+def test_window_never_under_min_size_nor_over_the_screen():
+    assert aw.initial_bounds((0, 0, 800, 560), (760, 520)) == (20, 20, 760, 520)
+    assert aw.initial_bounds((0, 0, 700, 500), (760, 520)) == (0, 0, 700, 500)
+
+
+def test_window_keeps_a_saved_spot_but_stays_on_screen():
+    assert aw.initial_bounds((0, 0, 1920, 1032), (760, 520), saved=(100, 50)) == (100, 50, 1536, 826)
+    assert aw.initial_bounds((0, 0, 1920, 1032), (760, 520), saved=(1800, 900)) == (384, 206, 1536, 826)
+    assert aw.initial_bounds((0, 0, 1920, 1032), (760, 520), saved=(-500, -20)) == (0, 0, 1536, 826)
+
+
+def test_close_button_quits_and_no_tray_balloon():
+    src = (Path(aw.__file__).with_name("webshell.py")).read_text(encoding="utf-8")
+    assert "HIDDEN_NOTE" not in src and "ShowBalloonTip" not in src
+    closing = src.split("def _on_form_closing", 1)[1].split("def ", 1)[0]
+    assert "e.Cancel" not in closing and "self.quitting = True" in closing
+
+
+def test_page_can_tell_the_close_button_quits():
+    # app.js words the Start-with-Windows help by this; 1.0.3 windows (no such method) still hide to the tray
+    src = (Path(aw.__file__).with_name("webshell.py")).read_text(encoding="utf-8")
+    assert "def close_quits(self)" in src.split("class Shell:", 1)[0]
+    js = (Path(aw.__file__).with_name("web") / "app.js").read_text(encoding="utf-8")
+    assert "shellApi.close_quits" in js and "stays in the tray" in js

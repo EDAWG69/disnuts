@@ -92,6 +92,7 @@
         <button class="ctrl" id="muteBtn" title="Mute"><span class="ic"></span><span>Mute</span></button>
         <button class="ctrl" id="deafBtn" title="Deafen"><span class="ic"></span><span>Deafen</span></button>
         <button class="ctrl share" id="shareBtn" title="Share screen"><span class="ic"></span><span>Share</span></button>
+        <button class="ctrl ovl" id="ovBtn" hidden title="In-game overlay"><span class="ic"></span><span>Overlay</span></button>
         <button class="ctrl leave" id="leaveBtn" title="Leave"><span class="ic"></span><span>Leave</span></button>
       </div>
     </div>
@@ -107,12 +108,16 @@
   <main class="main" id="main">
     <div class="netbar warn" id="netBar" hidden><span class="dot"></span><span id="netBarT">Reconnecting to the server…</span><span class="grow"></span><button class="btn" id="netTry">Try now</button></div>
     <div class="netbar" id="verBar" hidden><span>A new version of Disnuts is ready.</span><span class="grow"></span><button class="btn accent" id="verReload">Reload</button><button class="btn" id="verLater">Later</button></div>
+    <div class="netbar" id="updBar" hidden><span id="updT">An update for Disnuts is ready.</span><span class="grow"></span><button class="btn accent" id="updGo">Update</button><button class="btn" id="updLater">Later</button></div>
     <div class="netbar" id="soundBar" hidden><span>Sound is paused by the browser.</span><span class="grow"></span><button class="btn accent" id="soundOn">Turn sound on</button></div>
     <div class="chead">
       <span class="h" id="chName"># general</span>
       <span class="topic" id="chTopic"></span>
       <span class="grow"></span>
       <span class="lbl" id="chCount"></span>
+      <button class="people-btn" id="peopleBtn" type="button" title="People" aria-label="People" aria-controls="side" aria-expanded="false">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M6 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM1.5 14c0-2.5 2-4.2 4.5-4.2s4.5 1.7 4.5 4.2M10.8 2.7a2.4 2.4 0 0 1 0 4.6M12.2 9.9c1.4.5 2.3 1.9 2.3 4.1"/></svg>
+      </button>
     </div>
 
     <section class="stage" id="stage">
@@ -150,7 +155,7 @@
     </div>
   </main>
 
-  <aside class="side">
+  <aside class="side" id="side">
     <section>
       <div class="lbl" id="memLbl">Members</div>
       <div id="memList"></div>

@@ -75,7 +75,9 @@ Filename: "{app}\disnuts.exe"; Parameters: "tunnel-service --uninstall"; Flags: 
 
 [Code]
 // An update replaces disnuts.exe, which the running service keeps open: stop it first
-// (the [Run] step above starts it again with the new file).
+// (the [Run] step above starts it again with the new file). The app's own "Update" closes Disnuts
+// right after starting this installer; give it a moment, then close any Disnuts still running from
+// this folder (only this folder: never a host's server or a copy somewhere else), so the file is free.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   rc: Integer;
@@ -83,5 +85,13 @@ begin
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop DisnutsTunnel', '', SW_HIDE, ewWaitUntilTerminated, rc);
   if rc = 0 then
     Sleep(2000);
+  if FileExists(ExpandConstant('{app}\disnuts.exe')) then begin
+    Sleep(1500);
+    Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -NonInteractive -Command "Get-Process -Name disnuts -ErrorAction SilentlyContinue | ' +
+      'Where-Object { $_.Path -eq ''' + ExpandConstant('{app}\disnuts.exe') + ''' } | Stop-Process -Force"',
+      '', SW_HIDE, ewWaitUntilTerminated, rc);
+    Sleep(500);
+  end;
   Result := '';
 end;

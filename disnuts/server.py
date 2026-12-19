@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from aiohttp import WSMsgType, web
 
-from . import __version__, auth, avatars, channels, hangout, hostadmin, invites, messages, profiles, xp
+from . import __version__, appupdate, auth, avatars, channels, hangout, hostadmin, invites, messages, profiles, xp
 from .config import ServerConfig
 from .db import DB, normalize_channel
 
@@ -26,7 +26,7 @@ SOCKETS_KEY = web.AppKey("sockets", set)
 SWEEP_KEY = web.AppKey("sweep_seconds", float)
 SWEEPER_KEY = web.AppKey("sweeper", asyncio.Task)
 USER_KEY = web.RequestKey("user", object)
-PUBLIC_PATHS = {"/api/health", "/api/join"} | auth.PUBLIC | invites.PUBLIC
+PUBLIC_PATHS = {"/api/health", "/api/join"} | auth.PUBLIC | invites.PUBLIC | appupdate.PUBLIC
 
 
 class Conn:
@@ -424,6 +424,7 @@ def create_app(cfg: ServerConfig, sweep_seconds: float = 5) -> web.Application:
     channels.setup(app)
     profiles.setup(app)
     xp.setup(app)
+    appupdate.setup(app)
     app.on_startup.append(_start_bg)
     app.on_cleanup.append(_stop_bg)
     return app

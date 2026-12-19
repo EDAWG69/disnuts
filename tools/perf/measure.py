@@ -25,7 +25,7 @@ Nothing is sent anywhere: the server, the browsers and the numbers all stay on t
 off-screen (x=-2600) so it never covers anything. Playwright drives it over a local debugging port for the
 clicks only and disconnects before every measurement (an attached debugger keeps the page "visible").
 Focus is told to the page (as above); minimised is a real minimise; two more scenarios:
-  tray voice   A's window hidden to the tray (×), still in voice, still "watching"
+  tray voice   A's window hidden to the tray (tray icon click), still in voice, still "watching"
   tray idle    A left voice, window hidden to the tray: should be about 0
 A's numbers include the host Python process (the tray and window code) and every msedgewebview2 process.
 

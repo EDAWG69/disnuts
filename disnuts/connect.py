@@ -560,10 +560,11 @@ def _connect(profile: dict, profile_path: str | None, no_browser: bool, wait_sec
     if mode == WEBVIEW:
         from .webshell import ShellUnavailable, run_shell
         spec = WindowSpec(url=app_url(profile), server_url=profile["server_url"], pin=profile.get("ca_spki"), start_hidden=tray)
-        say("Opening Disnuts. Quit it from its tray icon to disconnect.")
+        say("Opening Disnuts. Close its window (or Quit from its tray icon) to disconnect.")
         result = None
         try:
-            result = run_shell(spec, instance=inst)
+            from .selfupdate import updater_for
+            result = run_shell(spec, updater_for(spec.server_url, spec.pin), instance=inst)
         except ShellUnavailable as e:
             say(f"The Disnuts window couldn't start ({e}); using Chrome or Edge instead.")
         if result is not None:

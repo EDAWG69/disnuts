@@ -1,7 +1,9 @@
 """Disnuts' own window on Windows: WebView2 (through pywebview) plus a tray icon.
 
-  - a real window with the Disnuts icon and title; × hides it to the tray, voice keeps going
+  - a real window with the Disnuts icon and title; × quits Disnuts (same as Quit in the tray menu)
   - tray icon: Open, Mute/Unmute, Quit (and a hidden "update ready" item, see appwindow.Updater)
+  - opens at 80% of the monitor's work area, centred (or at a saved spot); per-monitor DPI aware,
+    so it stays sharp and the right size at 100-175% scaling and when dragged between monitors
   - one window per Windows session: a second start brings this one to the front
   - trusts only the Disnuts server's own certificate authority (appwindow.chain_is_pinned), and
     only when Windows' normal check fails; nothing is turned off for other sites
@@ -22,8 +24,8 @@ import threading
 import webbrowser
 from pathlib import Path
 
-from .appwindow import (ShellResult, ShellState, Updater, WindowSpec, chain_is_pinned, permission_allowed,
-                        same_origin, autostart_enabled, set_autostart)
+from .appwindow import (ShellResult, ShellState, Updater, WindowSpec, chain_is_pinned, initial_bounds,
+                        permission_allowed, same_origin, autostart_enabled, set_autostart)
 
 log = logging.getLogger("disnuts.window")
 
@@ -39,7 +41,7 @@ ARGS_ENV = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
 EXTRA_ARGS_ENV = "DISNUTS_WEBVIEW_ARGS"      # diagnostics / perf runs only, e.g. fake media devices
 
 TRAY_TIP = "Disnuts"
-HIDDEN_NOTE = "Disnuts is still running here. Right-click this icon to quit."
+MIN_SIZE = (760, 520)       # logical (96 dpi) pixels; the page's narrowest layout is built for 760
 
 
 class ShellUnavailable(Exception):
@@ -54,6 +56,27 @@ def browser_arguments(extra: list[str] | tuple = ()) -> str:
         else:
             args.append(a)
     return " ".join(args)
+
+
+def per_monitor_dpi() -> bool:
+    """Make this process per-monitor DPI aware (v2) before any window exists. pywebview only calls
+    SetProcessDPIAware (one system-wide scale): on a second monitor with different scaling Windows
+    then stretches the window's bitmap (blurry) and sizes come out wrong. The first call wins, so
+    this goes before webview.start; pywebview's later call then changes nothing."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    u32 = ctypes.windll.user32
+    try:
+        u32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        if u32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):      # PER_MONITOR_AWARE_V2
+            return True
+    except (AttributeError, OSError):                                     # before Windows 10 1703
+        pass
+    try:
+        return ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0        # PROCESS_PER_MONITOR_DPI_AWARE
+    except (AttributeError, OSError):
+        return False
 
 
 def lower_priority():
@@ -82,14 +105,51 @@ class ShellApi:
         from . import __version__
         return {"version": __version__, "autostart": autostart_enabled(), "update": self._shell.update_label}
 
+    def close_quits(self):
+        """Here only so the page can tell this window quits on × (1.0.3 and older hid to the tray)."""
+        return True
+
     def set_autostart(self, on):
         return set_autostart(bool(on))
+
+    def install_update(self):
+        """The page's "Update ready" button: same as the tray item (Windows asks first; never in a call)."""
+        return self._shell.start_update()
+
+    # ---- the in-game overlay (disnuts/overlay.py) ------------------------------------------------
+    def overlay(self, state):
+        """Who's in voice and how loud, sent only when it changes. Returns the picture keys the
+        overlay still needs from the page (uploaded photos, initials)."""
+        ov = self._shell.overlay
+        if ov is None or not isinstance(state, dict):
+            return []
+        ov.feed(state)
+        return ov.wanted()
+
+    def overlay_pic(self, key, pics):
+        """One person's tile pictures, drawn by the page (photos and initials), once per change."""
+        ov = self._shell.overlay
+        if ov is None or not isinstance(key, str) or not key.startswith("pic:") or len(key) > 200:
+            return False
+        from .overlay_pack import PackError, Pictures
+        try:
+            ov.pictures(key, Pictures.from_page(key, pics))
+        except PackError as e:
+            log.info("overlay picture %s: %s", key[:40], e)
+            return False
+        return True
+
+    def overlay_presets(self):
+        """Portraits the overlay has ready-made talking pictures for; the page draws the rest."""
+        from .overlay_pack import available
+        return available() if self._shell.overlay is not None else []
 
 
 class Shell:
     def __init__(self, spec: WindowSpec, updater: Updater | None = None, instance=None):
         self.spec = spec
         self.updater = updater or Updater()
+        self.updater.attach(self)
         self.instance = instance
         self.state = ShellState(hidden=spec.start_hidden)
         self.result = ShellResult()
@@ -99,8 +159,9 @@ class Shell:
         self.tray = None
         self.failed: str | None = None
         self.quitting = False
-        self.told_hidden = False
         self._lock = threading.Lock()
+        self.overlay = None
+        self._placing = False
 
     # ---- start / stop ------------------------------------------------------------------------
     def run(self) -> ShellResult:
@@ -115,6 +176,7 @@ class Shell:
         if not getattr(winforms, "is_chromium", False):
             raise ShellUnavailable("WebView2 is not available")
         lower_priority()
+        log.info("per-monitor DPI aware: %s", per_monitor_dpi())
         from .connect import local_dir
         storage = local_dir() / "webview"
         storage.mkdir(parents=True, exist_ok=True)
@@ -126,11 +188,12 @@ class Shell:
         except Exception:
             pass
         self.window = webview.create_window(
-            self.spec.title, self.spec.url, js_api=ShellApi(self), width=1400, height=900, min_size=(760, 520),
+            self.spec.title, self.spec.url, js_api=ShellApi(self), width=1400, height=900, min_size=MIN_SIZE,
             x=self.spec.x, y=self.spec.y, hidden=self.spec.start_hidden, background_color=BG, text_select=True)
         self.window.events.before_show += self._on_before_show
         if self.instance:
             self.instance.listen(self.show)
+        self._start_overlay()
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(storage),
                       icon=str(ICON) if ICON.exists() else None)
         if self.failed:
@@ -160,6 +223,7 @@ class Shell:
     def quit(self, reason: str = "quit", after: list[str] | None = None):
         """Close for real (tunnel goes down after). `after` starts once everything has shut down."""
         self.result.quit_reason = reason
+        self.updater.stop()
         if after:
             self.result.after = list(after)
         self.quitting = True
@@ -180,7 +244,56 @@ class Shell:
         self.form.FormClosing += self._on_form_closing
         self.form.FormClosed += self._on_form_closed
         self.form.Resize += self._on_resize
+        try:
+            self._place(WF)
+        except Exception:
+            log.exception("window placement")
+        try:
+            self.form.DpiChanged += self._on_dpi_changed
+        except Exception:                            # .NET without DpiChanged: Windows' default handling
+            log.debug("no DpiChanged event")
         self._make_tray(WF)
+
+    def _dpi_scale(self) -> float:
+        import ctypes
+        try:
+            return ctypes.windll.user32.GetDpiForWindow(self.form.Handle.ToInt64()) / 96 or 1.0
+        except Exception:
+            return 1.0
+
+    def _place(self, WF):
+        """80% of the work area of the monitor under the mouse (or the one holding the saved spot),
+        centred. Physical pixels throughout; pywebview's 1400x900 is only the fallback."""
+        from System.Drawing import Point, Rectangle, Size
+        f = self.form
+        saved = (f.Location.X, f.Location.Y) if self.spec.x is not None and self.spec.y is not None else None
+        screen = WF.Screen.FromPoint(Point(*saved)) if saved else WF.Screen.FromPoint(WF.Cursor.Position)
+        wa = screen.WorkingArea
+        self._placing = True
+        try:
+            f.StartPosition = WF.FormStartPosition.Manual
+            f.Location = Point(wa.X + wa.Width // 2, wa.Y + wa.Height // 2)   # on that monitor first: its DPI
+            s = self._dpi_scale()
+            mins = (int(MIN_SIZE[0] * s), int(MIN_SIZE[1] * s))
+            f.MinimumSize = Size(*mins)
+            x, y, w, h = initial_bounds((wa.X, wa.Y, wa.Width, wa.Height), mins, saved)
+            if saved and not screen.Bounds.Contains(Point(*saved)):
+                x, y = saved                        # parked off every screen on purpose (perf and smoke tests)
+            f.Bounds = Rectangle(x, y, w, h)
+        finally:
+            self._placing = False
+
+    def _on_dpi_changed(self, sender, e):
+        """Dragged to a monitor with other scaling: take Windows' suggested size (same look, sharp) and
+        keep the minimum in step. WebView2 rescales the page by itself."""
+        if self._placing:
+            e.Cancel = True
+            return
+        from System.Drawing import Size
+        s = e.DeviceDpiNew / 96
+        self.form.MinimumSize = Size(int(MIN_SIZE[0] * s), int(MIN_SIZE[1] * s))
+        self.form.Bounds = e.SuggestedRectangle
+        e.Cancel = True                              # done here; WinForms must not scale it again
 
     def _make_tray(self, WF):
         from System.Drawing import Font, FontStyle, Icon
@@ -233,8 +346,24 @@ class Shell:
             log.exception("tray mute")
 
     def _tray_update(self):
-        if not self.state.in_voice:
-            self.updater.on_click(self)
+        self.start_update()
+
+    def start_update(self) -> bool:
+        """Run the update off the window thread: Windows' Yes/No prompt would freeze the window."""
+        if self.state.in_voice or not self.update_label:
+            return False
+        threading.Thread(target=self.updater.on_click, args=(self,), name="disnuts-install", daemon=True).start()
+        return True
+
+    def set_update_label(self, label: str | None):
+        """From the updater's background thread: show or clear "Update ready"."""
+        with self._lock:
+            if label == self.update_label:
+                return
+            self.update_label = label
+        self._invoke(self._show_update_state)
+        self._invoke(lambda: self.form.webview.ExecuteScriptAsync(
+            "window.DisnutsShell && window.DisnutsShell.updateChanged && window.DisnutsShell.updateChanged()"))
 
     def _show_ui(self):
         import System.Windows.Forms as WF
@@ -257,11 +386,6 @@ class Shell:
         self.form.webview.Visible = False
         self.form.Hide()
         self.state.hidden = True
-        if not self.told_hidden and self.tray is not None:
-            self.told_hidden = True
-            if not _seen_hidden_note():
-                import System.Windows.Forms as WF
-                self.tray.ShowBalloonTip(4000, "Disnuts", HIDDEN_NOTE, WF.ToolTipIcon.Info)
 
     def _on_resize(self, sender, e):
         # Chrome tells a minimised page it's hidden (and throttles it); the WebView2 control doesn't
@@ -276,14 +400,24 @@ class Shell:
         import System.Windows.Forms as WF
         if self.quitting:
             return
-        if e.CloseReason == WF.CloseReason.UserClosing:
-            e.Cancel = True                 # × hides to the tray; Quit in the tray menu really quits
-            self._hide_ui()
+        self.quitting = True                # × (or Alt+F4) quits, like Quit in the tray menu
+        self.result.quit_reason = "window" if e.CloseReason == WF.CloseReason.UserClosing else str(e.CloseReason)
+
+    def _start_overlay(self):
+        if os.environ.get("DISNUTS_NO_OVERLAY") == "1":
             return
-        self.quitting = True                # Windows is signing out / shutting down: let it close
-        self.result.quit_reason = str(e.CloseReason)
+        try:
+            from .overlay import Overlay
+            ov = Overlay()
+            if ov.start():
+                self.overlay = ov
+        except Exception:
+            log.exception("overlay didn't start")
 
     def _on_form_closed(self, sender, e):
+        if self.overlay is not None:
+            self.overlay.stop()
+            self.overlay = None
         if self.tray is not None:
             self.tray.Visible = False
             self.tray.Dispose()
@@ -379,20 +513,6 @@ class Shell:
             self.tray.Text = (TRAY_TIP + ": " + label)[:63] if label else TRAY_TIP
         if self.form is not None:
             self.form.Text = self.spec.title + (" · " + label if label else "")
-
-
-def _seen_hidden_note() -> bool:
-    """The "still running" balloon shows once per PC, not every time."""
-    from .connect import local_dir
-    mark = local_dir() / "tray-note-shown"
-    if mark.exists():
-        return True
-    try:
-        mark.parent.mkdir(parents=True, exist_ok=True)
-        mark.write_text("1", encoding="ascii")
-    except OSError:
-        pass
-    return False
 
 
 def run_shell(spec: WindowSpec, updater: Updater | None = None, instance=None) -> ShellResult:

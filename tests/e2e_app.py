@@ -272,6 +272,13 @@ def main():
                 wait_js(pb, "document.fullscreenElement && document.fullscreenElement.id === 'tiles'", 5000)
                 pb.screenshot(path=str(shots / "03b-viewer-fullscreen.png"))
                 pb.evaluate("document.exitFullscreen()"); wait_js(pb, "!document.fullscreenElement", 5000)
+                step("  closing the stream while fullscreen leaves fullscreen (no black screen)")
+                pb.click("#screenTile [data-vfull]")
+                wait_js(pb, "document.fullscreenElement && document.fullscreenElement.id === 'tiles'", 5000)
+                pb.click("#screenTile [data-closestream]")
+                wait_js(pb, "!document.fullscreenElement && !document.getElementById('screenTile')", 5000)
+                pb.click("[data-tile] [data-watch]")
+                wait_js(pb, "document.querySelector('#screenTile video') && document.querySelector('#screenTile video').videoWidth > 0", 15000)
             except Exception as e:
                 step(f"  screen share video not seen in headless Chromium ({e.__class__.__name__}); voice still verified")
             pa.screenshot(path=str(shots / "02-voice.png")); pb.screenshot(path=str(shots / "03-voice-viewer.png"))

@@ -84,7 +84,7 @@
   $("acctName").textContent = shownName;
   me.insertBefore(acct, $("meAv").nextSibling);
   var btns = mk("div", "hud-btns");
-  btns.appendChild($("muteBtn")); btns.appendChild($("deafBtn")); btns.appendChild($("gearBtn"));
+  btns.appendChild($("muteBtn")); btns.appendChild($("deafBtn")); btns.appendChild($("ovBtn")); btns.appendChild($("gearBtn"));
   me.parentNode.insertBefore(btns, me.nextSibling);
   // your own state line under your name follows the app's (online / in Squad / reconnecting)
   var meState = $("meState"), hs = $("hudState");

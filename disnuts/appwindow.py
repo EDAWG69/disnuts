@@ -316,6 +316,14 @@ class Updater:
         """The person clicked the update item. Never called during a voice call."""
         return None
 
+    def attach(self, shell) -> None:
+        """The window, so a background update can show "Update ready" later (shell.set_update_label)."""
+        return None
+
+    def stop(self) -> None:
+        """The window is closing."""
+        return None
+
 
 @dataclass
 class ShellResult:
@@ -336,6 +344,22 @@ def launch_after(cmd: list[str] | None):
     subprocess.Popen(cmd, creationflags=flags, close_fds=True)
 
 
+WINDOW_SHARE = 0.8          # the window opens at this share of the monitor's work area
+
+
+def initial_bounds(work: tuple[int, int, int, int], min_size: tuple[int, int],
+                   saved: tuple[int, int] | None = None, share: float = WINDOW_SHARE) -> tuple[int, int, int, int]:
+    """Where the window opens (x, y, w, h), all in the same pixels as `work` (the monitor's work area:
+    the screen minus the taskbar). `share` of it, never under min_size nor over the work area;
+    centred, or at the saved top-left, pulled back inside the work area if it would hang off it."""
+    wx, wy, ww, wh = work
+    w = min(ww, max(min_size[0], round(ww * share)))
+    h = min(wh, max(min_size[1], round(wh * share)))
+    if saved is None:
+        return wx + (ww - w) // 2, wy + (wh - h) // 2, w, h
+    return min(max(saved[0], wx), wx + ww - w), min(max(saved[1], wy), wy + wh - h), w, h
+
+
 @dataclass
 class WindowSpec:
     """Everything the window needs to open, decided before any GUI code runs."""
@@ -345,5 +369,5 @@ class WindowSpec:
     title: str = "Disnuts"
     start_hidden: bool = False
     extra_args: list[str] = field(default_factory=list)
-    x: int | None = None                # where the window opens (None: centred)
+    x: int | None = None                # saved top-left (None: centred on the monitor under the mouse)
     y: int | None = None

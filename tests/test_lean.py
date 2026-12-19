@@ -170,3 +170,8 @@ def test_message_paging_before(tmp_path):
     assert [m["text"] for m in first] == [f"m{i}" for i in range(10)]
     assert db.messages("general", 10, before=first[0]["id"]) == []
     db.close()
+
+
+def test_background_pause_keeps_stream_sound():
+    # a watcher in the background pauses the picture only: the share's audio sender stays on unless "off"
+    assert 'else p.encodings[0].active = rec.screenWant !== "off";' in APP_JS

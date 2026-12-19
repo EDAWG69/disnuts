@@ -72,6 +72,24 @@ def cmd_ca(args):
     print("  Debian:  copy to /usr/local/share/ca-certificates/disnuts.crt && sudo update-ca-certificates")
 
 
+def cmd_publish_update(args):
+    """(host) Offer an installer to every friend's app: they download it in the background and show
+    "Update ready"; each person still approves the install (Windows' admin prompt)."""
+    from pathlib import Path
+    from . import appupdate
+    cfg = load_server_config()
+    version = args.version
+    if not version:
+        from . import __version__
+        version = __version__
+    try:
+        info = appupdate.publish(cfg.data_dir, Path(args.setup), version)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"Couldn't publish the update: {e}")
+    print(f"Published Disnuts {info['version']} ({info['size'] / 1e6:.1f} MB, SHA-256 {info['sha256'][:16]}...).")
+    print("Friends' apps pick it up within a few hours, or the next time they open Disnuts.")
+
+
 def cmd_users(args):
     _, db = _db()
     users = db.list_users()
@@ -347,8 +365,10 @@ def open_app_window(url: str, pin: str | None = None, tray: bool = False, force_
             return
         u = urlsplit(url)
         try:
-            result = run_shell(WindowSpec(url=url, server_url=f"{u.scheme}://{u.netloc}", pin=pin, start_hidden=tray),
-                               instance=inst)
+            from .selfupdate import updater_for
+            server_url = f"{u.scheme}://{u.netloc}"
+            result = run_shell(WindowSpec(url=url, server_url=server_url, pin=pin, start_hidden=tray),
+                               updater_for(server_url, pin), instance=inst)
             launch_after(result.after)
             return
         except ShellUnavailable as e:
@@ -808,6 +828,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("users", help="list users (host)")
     s.set_defaults(func=cmd_users)
+
+    s = sub.add_parser("publish-update", help="(host) offer an installer to every friend's app")
+    s.add_argument("setup", help="the installer, e.g. dist\\DisnutsSetup.exe")
+    s.add_argument("--version", help="its version (default: this program's own version)")
+    s.set_defaults(func=cmd_publish_update)
 
     s = sub.add_parser("reset-password", help="give a user a temporary password (host)")
     s.add_argument("name")

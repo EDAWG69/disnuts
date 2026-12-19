@@ -257,6 +257,32 @@ async def test_hangout_signaling_relay(cli):
     await a.close()
 
 
+async def test_hangout_relays_deafen_and_mute(cli):
+    from disnuts.hangout import voice_msg
+    _, se = await hangout_session(cli, await make_user(cli, "alice"))
+    _, sc = await hangout_session(cli, await make_user(cli, "bob"))
+    a = await cli.ws_connect(f"/hangout/ws?s={se['session']}")
+    await a.receive_json()
+    b = await cli.ws_connect(f"/hangout/ws?s={sc['session']}")
+    wb = await b.receive_json()
+    assert wb["peers"][0]["deaf"] is False and wb["peers"][0]["muted"] is None   # nothing said yet
+    await asyncio.wait_for(a.receive_json(), 3)                                  # peer-joined
+    await b.send_json({"type": "state", "mic": False, "deaf": True, "muted": True, "sharing": False})
+    st = await asyncio.wait_for(a.receive_json(), 3)
+    assert st["peer"]["deaf"] is True and st["peer"]["muted"] is True and st["peer"]["mic"] is False
+    bob = [p for p in voice_msg(cli.server.app)["peers"] if p["name"] == "bob"][0]
+    assert bob["deaf"] is True and bob["muted"] is True
+    await b.send_json({"type": "state", "mic": False, "deaf": False, "muted": False})   # mic off: no mic, not muted
+    st = await asyncio.wait_for(a.receive_json(), 3)
+    assert st["peer"]["deaf"] is False and st["peer"]["muted"] is False
+    # a 1.0.3 page never sends deaf or muted: not deafened, mute unknown, mic as it says
+    await a.send_json({"type": "state", "mic": False, "sharing": False})
+    st = await asyncio.wait_for(b.receive_json(), 3)
+    assert st["peer"]["deaf"] is False and st["peer"]["muted"] is None and st["peer"]["mic"] is False
+    await a.close()
+    await b.close()
+
+
 async def test_hangout_kick_drops_session(cli):
     _, s = await hangout_session(cli, await make_user(cli, "bob"))
     ws = await cli.ws_connect(f"/hangout/ws?s={s['session']}")

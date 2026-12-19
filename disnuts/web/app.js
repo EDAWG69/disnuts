@@ -67,6 +67,8 @@ var I = {
   spkOff: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 6h3l4-3v10l-4-3H2z"/><path d="M11 6l4 4M15 6l-4 4"/></svg>',
   spk: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 6h3l4-3v10l-4-3H2z"/><path d="M11.5 5.5a3.5 3.5 0 0 1 0 5"/></svg>',
   mic: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="1.5" width="5" height="8"/><path d="M3 8a5 5 0 0 0 10 0M8 13v2"/></svg>',
+  ovl: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="10"/><circle cx="4.5" cy="5.5" r="1.3"/><circle cx="4.5" cy="9" r="1.3"/></svg>',
+  ovlOff: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="10"/><circle cx="4.5" cy="5.5" r="1.3"/><circle cx="4.5" cy="9" r="1.3"/><path d="M1 1l14 14"/></svg>',
   micOff: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="1.5" width="5" height="8"/><path d="M3 8a5 5 0 0 0 10 0M8 13v2M2 2l12 12"/></svg>',
   head: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 11V8a5.5 5.5 0 0 1 11 0v3"/><rect x="1.5" y="9.5" width="3" height="5"/><rect x="11.5" y="9.5" width="3" height="5"/></svg>',
   headOff: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 11V8a5.5 5.5 0 0 1 11 0v3"/><rect x="1.5" y="9.5" width="3" height="5"/><rect x="11.5" y="9.5" width="3" height="5"/><path d="M1 1l14 14"/></svg>',
@@ -473,13 +475,18 @@ function netState() {
 var nextTryAt = 0;
 $("netTry").addEventListener("click", function () { clearTimeout(sockTimer); sockTries = Math.min(sockTries, 1); $("netBarT").textContent = "Reconnecting to the server…"; $("netBar").classList.remove("down"); connect(); });
 function sendPing() { if (sock && sock.readyState === 1) sock.send(JSON.stringify({ type: "ping", t: performance.now() })); }
+var chatTick = Date.now();
 setInterval(function () {
-  if (sock && sock.readyState === 1 && Date.now() - lastSockMsg > 16000) { dbg("chat: no answer for 16 s"); sockLost(); return; }   // dead link that never closed
+  // A hidden or minimised window gets its timers slowed to about once a minute, so the last
+  // answer always looks old. Only call the link dead when this tick ran on time; a truly dead
+  // link is still closed by the server's own heartbeat.
+  var now = Date.now(), onTime = now - chatTick < 10000; chatTick = now;
+  if (onTime && sock && sock.readyState === 1 && now - lastSockMsg > 16000) { dbg("chat: no answer for 16 s"); sockLost(); return; }   // dead link that never closed
   sendPing();
 }, 5000);
 window.addEventListener("online", function () { if (!sock && started) { clearTimeout(sockTimer); connect(); } if (inVoice && voiceState === "reconnecting") { clearTimeout(vRetryTimer); openVoiceSocket(); } });
 function onServerVersion(m) {
-  if (m.version && String(m.version) !== serverVersion) { serverVersion = String(m.version); shellReport(); }
+  if (m.version && String(m.version) !== serverVersion) { serverVersion = String(m.version); shellReport(); updCheck(); }
   if (!m.web || !BOOT_WEB || BOOT_WEB.indexOf("__") === 0 || m.web === BOOT_WEB || m.web === newVersion) return;
   newVersion = m.web; dbg("new web version on the server: " + m.web);
   $("verBar").hidden = false;
@@ -492,6 +499,7 @@ var serverVersion = null, shellApi = null, shellSent = "";
 function shellReport() {
   if (!shellApi) return;
   var s = JSON.stringify({ inVoice: inVoice, muted: inVoice && (!micOn || deaf), server: serverVersion || "" });
+  updSync();
   if (s === shellSent) return;   // only real changes cross over to the window
   shellSent = s;
   try { shellApi.report(JSON.parse(s)).catch(function () {}); } catch (_) {}
@@ -499,12 +507,63 @@ function shellReport() {
 function shellUp() {
   var a = window.pywebview && window.pywebview.api;
   if (shellApi || !a || !a.report) return;
-  shellApi = a; shellReport();
+  shellApi = a; shellReport(); ovUp(); syncOvBtn(); updCheck();
   if (!$("setScrim").hidden && setSec === "display") renderSettings();
 }
 window.addEventListener("pywebviewready", shellUp);
 setTimeout(shellUp, 0);
-window.DisnutsShell = { toggleMute: function () { if (inVoice) toggleMute(); } };   // the tray's Mute/Unmute
+window.DisnutsShell = { toggleMute: function () { if (inVoice) toggleMute(); },   // the tray's Mute/Unmute
+                        updateChanged: function () { updCheck(); } };              // "Update ready" from the window
+
+/* App updates come from this server (appupdate.py). Apps from 1.0.5 on download and check the
+   installer themselves (selfupdate.py) and say so in info().update; the bar's Update runs it, and
+   Windows asks first. Older apps can't update themselves: the bar downloads the installer instead.
+   Never offered in a browser, and hidden during a voice call (installing closes Disnuts). */
+var upd = null, updLater = false, updGot = false;
+function verNewer(a, b) {
+  var x = String(a || "").split("."), y = String(b || "").split(".");
+  if (!/^\d+(\.\d+)+$/.test(String(a)) || !/^\d+(\.\d+)+$/.test(String(b))) return false;
+  for (var i = 0; i < Math.max(x.length, y.length); i++) {
+    var p = +(x[i] || 0), q = +(y[i] || 0);
+    if (p !== q) return p > q;
+  }
+  return false;
+}
+function updCheck() {
+  if (!shellApi || !shellApi.info) return;
+  var own = !!shellApi.install_update;
+  Promise.resolve(shellApi.info()).then(function (i) {
+    if (!i) return;
+    if (own) { upd = i.update ? { kind: "app", text: "Disnuts is ready to update (" + String(i.update).replace(/^Update to /, "") + ")." } : null; updSync(); return; }
+    return fetch("/api/app/update", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (u) {
+      upd = u && verNewer(u.version, i.version) ? { kind: "download", url: u.url, text: "Disnuts " + u.version + " is ready to install." } : null;
+      updSync();
+    });
+  }).catch(function () {});
+}
+function updSync() {
+  var bar = $("updBar");
+  if (!bar) return;
+  bar.hidden = !upd || updLater || inVoice;
+  if (!bar.hidden && !updGot) $("updT").textContent = upd.text;
+}
+$("updLater").addEventListener("click", function () { updLater = true; updSync(); });
+$("updGo").addEventListener("click", function () {
+  if (!upd || inVoice) return;
+  if (upd.kind === "app") {
+    $("updT").textContent = "Click Yes when Windows asks. Disnuts closes, updates and opens again by itself.";
+    updGot = true;
+    Promise.resolve(shellApi.install_update()).catch(function () {});
+    return;
+  }
+  var a = document.createElement("a");
+  a.href = upd.url; a.download = "DisnutsSetup.exe";
+  document.body.appendChild(a); a.click(); a.remove();
+  updGot = true;
+  $("updT").textContent = "Downloading… When it's done, open DisnutsSetup.exe from the download list (top right) and click Yes. Disnuts reopens by itself.";
+  $("updGo").hidden = true;
+});
+setInterval(updCheck, 6 * 3600 * 1000);
 $("verLater").addEventListener("click", function () { $("verBar").hidden = true; });
 
 /* ================================================================ CHANNELS + CHAT */
@@ -515,10 +574,15 @@ function vname(n) { n = String(n || ""); return n.charAt(0).toUpperCase() + n.sl
 function canManage(row) { return !!(ME && row && (ME.is_admin || (row.created_by != null && row.created_by === ME.id))); }
 function voiceRooms() { return CHS.filter(function (c) { return c.kind === "voice"; }).map(function (c) { return c.name; }); }
 function peerRoom(p) { return p.room || "squad"; }
+// someone's own mute or deafen, for everyone to see. Deafened also mutes, so it shows only the headphones;
+// mic off without muting (pages from 1.0.4 on say which) means they have no working mic
+function flagTip(u) { return u.deaf ? "Deafened" : u.mic ? "" : u.muted === false ? "No mic" : "Muted"; }
+function selfFlag(u) {
+  var t = flagTip(u);
+  return t ? (u.deaf ? I.headOff : I.micOff).replace(">", ' role="img" aria-label="' + t + '"><title>' + t + "</title>") : "";
+}
 function vuHTML(u) {
-  var flags = "";
-  if (!u.mic) flags += I.micOff;
-  if (u.name === ME.name && deaf) flags += I.headOff;
+  var flags = selfFlag({ mic: u.mic, muted: u.muted, deaf: u.deaf || (u.name === ME.name && deaf) });
   if (u.sharing) flags += '<span class="live">LIVE</span>';
   if (S.mutes[nameKey(u.name)] && u.name !== ME.name) flags += '<span class="lm" title="Muted by you">M</span>';
   var row = '<div class="vu" data-vu="' + esc(u.name) + '"' + (u.name === ME.name ? "" : ' title="' + esc(dn(u.name)) + ': card"') + ">" + avHTML(u.name, "", ' data-talkname="' + esc(u.name) + '"') + '<span class="vu-n">' + esc(dn(u.name)) + "</span>" + '<span class="flags">' + flags + "</span></div>";
@@ -995,7 +1059,7 @@ function loadOlder() {
     msgsBy[ch] = j.messages.filter(function (m) { return !have[m.id]; }).concat(list);
     if (ch !== cur) return;
     var fromBottom = el.scrollHeight - el.scrollTop;
-    renderMsgs(true); el.scrollTop = el.scrollHeight - fromBottom;
+    renderMsgs(true); el.scrollTop = el.scrollHeight - fromBottom; msgsStick = false; msgsTop = el.scrollTop;
   }).catch(function () {}).then(function () { olderLoading = false; });
 }
 $("msgs").addEventListener("scroll", function () { if (this.scrollTop < 80) loadOlder(); }, { passive: true });
@@ -1060,7 +1124,7 @@ function msgHTML(m, prev) {
 function rerenderMsgs() {   // re-draw without jumping (edits, deletes)
   var el = $("msgs"), near = el.scrollHeight - el.scrollTop - el.clientHeight < 120, top = el.scrollTop;
   renderMsgs();
-  if (!near) el.scrollTop = top;
+  if (!near) { el.scrollTop = top; msgsStick = false; msgsTop = top; }
 }
 function renderMsgs(keepScroll) {
   var list = msgsBy[cur] || [], h = noOlder[cur] || list.length < 200 ? '<div class="sys">Start of <b>#' + esc(cur) + "</b> · private server</div>" : '<div class="sys">Scroll up for older messages</div>';
@@ -1080,8 +1144,20 @@ function appendMsg(m) {
   $("chCount").textContent = list.length + " msgs";
   if (near || m.user === ME.name) scrollEnd(true);
 }
-function scrollEnd() { var el = $("msgs"); el.scrollTop = el.scrollHeight; }
-$("msgs").addEventListener("load", function (e) { if (e.target.tagName === "IMG") scrollEnd(); }, true);
+// The chat sticks to the bottom until you scroll up to read older messages. Pictures, clips and layout that
+// settle after a message is drawn (startup, the HUD look moving things, a resized window) keep it at the
+// bottom instead of leaving the newest messages out of view.
+var msgsStick = true, msgsTop = 0;
+function scrollEnd() { var el = $("msgs"); el.scrollTop = el.scrollHeight; msgsStick = true; msgsTop = el.scrollTop; }
+function keepAtEnd() { if (msgsStick) scrollEnd(); }
+$("msgs").addEventListener("scroll", function () {
+  var el = this, near = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  if (near) msgsStick = true; else if (el.scrollTop < msgsTop) msgsStick = false;   // only scrolling up lets go
+  msgsTop = el.scrollTop;
+}, { passive: true });
+$("msgs").addEventListener("load", function (e) { if (e.target.tagName === "IMG") keepAtEnd(); }, true);
+$("msgs").addEventListener("loadedmetadata", keepAtEnd, true);   // clip videos get their height late
+if (window.ResizeObserver) new ResizeObserver(keepAtEnd).observe($("msgs"));
 
 function send() {
   var v = storedText($("input").value.trim()); if (!v) return;
@@ -1409,8 +1485,8 @@ var Lean = (function () {
   // A window counts as "in the background" when it's minimised/hidden OR just unfocused (the game has focus).
   // Only focus and visibility are used: Disnuts never looks at other processes to guess that a game runs.
   function isBackground(hidden, focused) { return !!hidden || !focused; }
-  // What a watcher asks a sharer to send it: "full", "preview" (small, 5 fps), "pause" (keep my spot, send nothing
-  // for now) or "off" (not watching: no video at all, the spot goes to someone else).
+  // What a watcher asks a sharer to send it: "full", "preview" (small, 5 fps), "pause" (keep my spot, send no video
+  // for now; the stream's sound keeps playing) or "off" (not watching: no video at all, the spot goes to someone else).
   // crowded = more people could watch than a stream has spots: then only an explicit Watch asks for video.
   function screenWant(o) {
     if (!o.selected) return "off";
@@ -1465,7 +1541,9 @@ var DEFAULTS = {
          shareRes: "1080", shareFps: 30, shareBitrate: 8000, codec: "auto", contentHint: "motion",
          iceFilter: "all", statsOverlay: false },
   // Performance: open streams at full quality only on a click; pause them when Disnuts is in the background.
-  perf: { autoOpen: false, keepPlaying: false, history: 300 }
+  perf: { autoOpen: false, keepPlaying: false, history: 300 },
+  // In-game overlay (Windows app): talking portraits in a corner over your game
+  overlay: { on: true, corner: "tl", show: "all" }
 };
 ACTIONS.forEach(function (a) { DEFAULTS.keybinds[a[0]] = a[2]; });
 SFX_EVENTS.forEach(function (e) { DEFAULTS.sounds.events[e[0]] = e[2]; });
@@ -1519,11 +1597,12 @@ function loadSettings() {
   }).catch(function (e) { dbg("settings: using the local copy (" + e.message + ")"); });
 }
 function applySettings() {
-  renderShortcuts(); syncSharePick(); applyAllPeerAudio(); applySfxSink();
+  renderShortcuts(); syncSharePick(); applyAllPeerAudio(); applySfxSink(); syncOvBtn();
   $("modeLbl").textContent = S.inputMode === "ptt" ? "PUSH TO TALK · " + comboLabel(S.keybinds.ptt) : "VOICE ACTIVITY";
   if ($("setScrim") && !$("setScrim").hidden) renderSettings();
 }
 function onSettingChanged(path) {
+  if (path.indexOf("overlay.") === 0) { ovSend(); syncOvBtn(); }
   if (path === "inputDevice" || path === "echoCancellation" || path === "noiseSuppression" || path === "autoGainControl" || path === "adv.stereo") {
     if (path === "inputDevice" || path === "adv.stereo") { if (inVoice && micState === "ok") acquireMic(); }
     else if (rawMic) {
@@ -1932,6 +2011,7 @@ function gateTick() {   // all local: nothing measured is sent or saved
   var now = performance.now(), live = inVoice && micSrc && micOn && !deaf, want = false;
   var lvl = live && (S.inputMode === "vad" || !bgNow) ? level(micAn) : 0;
   lastLevel = lvl;
+  if (ov.feed && now >= ov.next) ovPump(now);
   if (live) {
     if (S.inputMode === "ptt") want = pttActive;
     else { if (lvl > S.vadLevel) lastLoud = now; want = S.vadLevel <= 0 || now - lastLoud < S.adv.vadHold; }
@@ -1993,9 +2073,11 @@ function voiceLost(why) {   // keep the mic and the call UI; drop peers; try aga
   vRetryTimer = setTimeout(openVoiceSocket, d);
   renderTiles(); updateReadout();
 }
+var voiceTick = Date.now();
 setInterval(function () {   // voice heartbeat: a silent network drop doesn't always close the socket
+  var now = Date.now(), onTime = now - voiceTick < 16000; voiceTick = now;   // same slowed-timer guard as chat
   if (!vws || vws.readyState !== 1) return;
-  if (Date.now() - vLastMsg > 25000) { var s = vws; vws = null; try { s.close(); } catch (_) {} voiceLost("no answer from the server"); return; }
+  if (onTime && now - vLastMsg > 25000) { var s = vws; vws = null; try { s.close(); } catch (_) {} voiceLost("no answer from the server"); return; }
   vsend({ type: "ping" });
 }, 8000);
 
@@ -2007,6 +2089,7 @@ function leaveVoice(quiet) {
   stopShare(true); closeShareStep();
   Array.from(peers.keys()).forEach(dropPeer);
   stopMic(); micReq++; stopGate();
+  ovSend(); ov.seen.clear();
   if (gateGain) { gateGain.gain.value = 0; gateOpen = false; }
   clearInterval(clockTimer); clockTimer = null; voiceStart = 0;
   myId = null; watchingId = null; pttActive = false; quietHint = false; streamOpen = {}; streamPinned = {}; streamClosed = {};
@@ -2190,7 +2273,7 @@ function vsend(o) { if (vws && vws.readyState === 1) vws.send(JSON.stringify(o))
 var sentViewers = 0;
 function sendState() {
   sentViewers = screenStream ? viewerCount() : 0;
-  vsend({ type: "state", mic: micOn && !deaf && micState === "ok", sharing: !!screenStream, screen_stream: screenStream ? screenStream.id : null, viewers: sentViewers });
+  vsend({ type: "state", mic: micOn && !deaf && micState === "ok", deaf: deaf, muted: !micOn || deaf, sharing: !!screenStream, screen_stream: screenStream ? screenStream.id : null, viewers: sentViewers });
 }
 
 function onVoice(msg) {
@@ -2526,7 +2609,7 @@ function applyScreenWant(rec) {   // a watcher said what it needs: full, a 5 fps
     try {
       var p = tr.sender.getParameters(); if (!p.encodings || !p.encodings[0]) return;
       if (tk.kind === "video") Object.keys(enc).forEach(function (k) { p.encodings[0][k] = enc[k]; });
-      else p.encodings[0].active = rec.screenWant === "full" || rec.screenWant === "preview";
+      else p.encodings[0].active = rec.screenWant !== "off";   // stream sound keeps going while a watcher is in the background
       tr.sender.setParameters(p).catch(function (e) { dbg("stream quality for " + rec.info.name + ": " + e.message); });
     } catch (_) {}
   });
@@ -2604,14 +2687,13 @@ function renderTiles() {
   if (watchingId) h += '<div class="tile screen' + (paused ? " still" : "") + '" id="screenTile" title="Double-click for fullscreen"><span class="cap"><span class="live">LIVE</span>' + esc(who) + (watchingId === "me" && screenStream ? '<span class="qtag">' + esc(shareTag()) + "</span>" : "") +
     (peerStream && !opened && !crowded ? " · preview" : "") + "</span>" + (note ? '<span class="sfull">' + note + "</span>" : "") +
     '<span class="sbtns">' + (peerStream && !opened ? '<button class="watch" data-open="' + esc(watchingId) + '">WATCH STREAM</button>' : "") +
-    (peerStream ? '<button class="watch' + (streamPinned[watchingId] ? " on" : "") + '" data-pin="' + esc(watchingId) + '" title="Keep playing while Disnuts is in the background">' + (streamPinned[watchingId] ? "PINNED" : "PIN") + "</button>" : "") +
+    (peerStream ? '<button class="watch' + (streamPinned[watchingId] ? " on" : "") + '" data-pin="' + esc(watchingId) + '" title="Keep the picture playing while Disnuts is in the background (the sound always keeps playing)">' + (streamPinned[watchingId] ? "PINNED" : "PIN") + "</button>" : "") +
     '<button class="watch" data-closestream="' + esc(watchingId) + '" title="Stop watching">CLOSE</button></span>' + viewBtns() +
     '<span class="sgrip" id="screenGrip" title="Drag to resize" aria-hidden="true"></span></div>';
-  var rows = [{ id: "me", name: ME.name, mic: myMic, sharing: !!screenStream, self: true }];
-  peers.forEach(function (rec) { rows.push({ id: rec.id, name: rec.info.name, mic: rec.info.mic, sharing: rec.info.sharing, rec: rec, st: rec.pc ? rec.pc.connectionState : "new" }); });
+  var rows = [{ id: "me", name: ME.name, mic: myMic, deaf: deaf, muted: !micOn || deaf, sharing: !!screenStream, self: true }];
+  peers.forEach(function (rec) { rows.push({ id: rec.id, name: rec.info.name, mic: rec.info.mic, deaf: rec.info.deaf, muted: rec.info.muted, sharing: rec.info.sharing, rec: rec, st: rec.pc ? rec.pc.connectionState : "new" }); });
   rows.forEach(function (u) {
-    var flags = !u.mic ? I.micOff : "";
-    if (u.self && deaf) flags += I.headOff;
+    var flags = selfFlag(u);
     var st = u.st && u.st !== "connected" ? " · " + u.st : "";
     if (u.self && micState !== "ok" && micState !== "idle") st = " · no mic";
     if (u.self && voiceState === "reconnecting") st = " · reconnecting";
@@ -2633,7 +2715,12 @@ function renderTiles() {
     if (watchingId && lastStill) $("screenTile").style.backgroundImage = lastStill;
     screenVideo.srcObject = null;
   }
-  if (!watchingId) { lastStill = ""; VIEW.z = 1; VIEW.x = VIEW.y = 0; screenVideo.style.transform = ""; }
+  if (!watchingId) {
+    lastStill = ""; VIEW.z = 1; VIEW.x = VIEW.y = 0; screenVideo.style.transform = "";
+    // the stream went away (closed, or the sharer stopped) while fullscreen: leave fullscreen, or the window
+    // would stay a black box over the whole app until a reload
+    if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function () {});
+  }
   applyView();
   syncWants();
   updateReadout();
@@ -2708,7 +2795,7 @@ fgEvery(2000, function () {
 function peerStatus(name) {
   var k = nameKey(name), v = voiceRoster.filter(function (p) { return nameKey(p.name) === k; })[0];
   var on = online.some(function (n) { return nameKey(n) === k; });
-  return v ? "In " + vname(peerRoom(v)) + (v.sharing ? " · live" : "") + (v.mic ? "" : " · muted") : on ? "Online · not in voice" : "Offline";
+  return v ? "In " + vname(peerRoom(v)) + (v.sharing ? " · live" : "") + (flagTip(v) ? " · " + flagTip(v).toLowerCase() : "") : on ? "Online · not in voice" : "Offline";
 }
 function openPeerMenu(name, x, y) {
   if (!name || !ME) return;
@@ -2780,6 +2867,23 @@ $("muteBtn").addEventListener("click", toggleMute);
 $("deafBtn").addEventListener("click", toggleDeaf);
 $("shareBtn").addEventListener("click", function () { share(this); });
 $("leaveBtn").addEventListener("click", function () { leaveVoice(false); });
+// Overlay on/off right on the main screen (Windows app only: a browser has no overlay). Same setting as
+// Settings > Display > In-game overlay.
+function syncOvBtn() {
+  var b = $("ovBtn"); if (!b) return;
+  b.hidden = !(shellApi && shellApi.overlay);
+  var on = !!S.overlay.on;
+  b.classList.toggle("ovoff", !on);
+  b.querySelector(".ic").innerHTML = on ? I.ovl : I.ovlOff;
+  b.lastElementChild.textContent = on ? "Overlay" : "Overlay off";
+  b.title = on ? "In-game overlay is on: click to turn it off" : "In-game overlay is off: click to turn it on";
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+}
+$("ovBtn").addEventListener("click", function () {
+  setS("overlay.on", !S.overlay.on);
+  toast(S.overlay.on ? "Overlay on" : "Overlay off");
+  if (!$("setScrim").hidden && setSec === "display") renderSettings();
+});
 $("sctrls").addEventListener("click", function (e) {
   var b = e.target.closest("[data-proxy]"); if (!b) return;
   if (b.dataset.proxy === "shareBtn") share(b); else $(b.dataset.proxy).click();
@@ -2800,6 +2904,124 @@ fgEvery(120, function () {
   document.querySelectorAll("[data-talk]").forEach(function (el) { el.classList.toggle("talk", !!talk[el.dataset.talk]); });
   document.querySelectorAll("[data-talkname]").forEach(function (el) { el.classList.toggle("talk", !!byName[el.dataset.talkname]); });
 });
+
+/* ================================================================ IN-GAME OVERLAY
+   The Windows app draws talking portraits over your game (disnuts/overlay.py). This page only tells it
+   who's in voice and how loud each one is, and draws the pictures it has no ready-made set for (uploaded
+   photos, initials). Levels come from WebRTC's own per-packet audio level (getSynchronizationSources),
+   read on the voice gate's clock: every 40 ms while someone talks, every 200 ms otherwise, and only in
+   voice in the Windows app. Only changes cross over. Nothing here is recorded or sent anywhere else. */
+var ov = { feed: false, next: 0, sent: "", busy: false, inflight: false, again: false, presets: null,
+           seen: new Map(), src: {}, drawn: {} };
+var OV_SIZES = [[30, 36], [40, 48]];
+function ovUp() {
+  if (!shellApi || !shellApi.overlay || ov.presets) return;
+  shellApi.overlay_presets().then(function (l) { ov.presets = Array.isArray(l) ? l : []; ov.feed = true; ovSend(); },
+    function () { ov.presets = []; ov.feed = true; });
+}
+function ovLvl(lin) { return lin > 0 ? Math.max(0, Math.min(1, (20 * Math.log10(lin) + 60) / 50)) : 0; }   // -60..-10 dBFS
+function ovPeerLvl(rec, now) {
+  if (!rec.pc) return 0;
+  var best = 0, scr = rec.info.screen_stream && rec.streams.get(rec.info.screen_stream);
+  rec.pc.getReceivers().forEach(function (r) {
+    var t = r.track;
+    if (!t || t.kind !== "audio" || t.readyState !== "live" || (scr && scr.getTrackById(t.id)) || !r.getSynchronizationSources) return;
+    r.getSynchronizationSources().forEach(function (x) {
+      // no new packets (DTX sends nothing in silence) = silent, whatever the last packet said
+      var k = t.id + ":" + x.source, s = ov.seen.get(k);
+      if (!s || s.ts !== x.timestamp) { s = { ts: x.timestamp, at: now }; ov.seen.set(k, s); }
+      if (now - s.at < 300) best = Math.max(best, ovLvl(x.audioLevel));
+    });
+  });
+  return best;
+}
+function ovPicKey(name, isMe) {
+  var m = memberBy(name), a = (isMe ? ME.avatar : null) || (m && m.avatar) || defaultAv(name);
+  var id = (m && m.id) || (isMe ? ME.id : null), k, src;
+  var preset = a && a.kind === "preset" && /^[a-z0-9-]+$/.test(a.id || "") ? a.id : "";
+  if (preset && ov.presets.indexOf(preset) >= 0) return "preset:" + preset;
+  if (a && a.kind === "photo" && id) { k = "pic:photo:" + (+id) + ":" + (+a.v || 0); src = { url: "/api/avatars/" + (+id) + "?v=" + (+a.v || 0) }; }
+  else if (preset) { k = "pic:preset:" + preset; src = { url: "/avatars/preset/" + preset }; }
+  else {
+    var c = a && a.kind === "initials" && AV_COLORS[a.c] ? a.c : -1, ch = Array.from(dn(name) || "?")[0].toUpperCase();
+    k = "pic:ini:" + c + ":" + ch; src = { letter: ch, bg: c >= 0 ? AV_COLORS[c] : "#3a2a10", fg: c >= 0 ? "#fff" : "#ffd391" };
+  }
+  ov.src[k] = src;
+  return k;
+}
+function ovState() {
+  var on = !!S.overlay.on, st = { on: on, corner: S.overlay.corner, show: S.overlay.show, inVoice: inVoice && on && !!ME, people: [], me: null };
+  ov.busy = false;
+  if (!st.inVoice) return st;
+  var now = performance.now();
+  peers.forEach(function (rec) {
+    var mm = !!S.mutes[nameKey(rec.info.name)], l = mm || deaf ? 0 : ovPeerLvl(rec, now);
+    if (l >= 0.25) ov.busy = true;
+    st.people.push({ k: "p" + rec.id, pk: ovPicKey(rec.info.name, false), lvl: Math.round(l * 100) / 100, muted: mm, mark: rec.info.deaf ? "d" : rec.info.mic ? "" : "m" });
+  });
+  var me = gateOpen && micOn && !deaf ? Math.max(ovLvl(lastLevel), 0.31) : 0;
+  if (me) ov.busy = true;
+  st.me = { k: "me", pk: ovPicKey(ME.name, true), lvl: Math.round(me * 100) / 100, mark: deaf ? "d" : micOn && micState === "ok" ? "" : "m" };
+  return st;
+}
+function ovSend() {
+  if (!ov.feed) return;
+  var st = ovState(), s = JSON.stringify(st);
+  if (s === ov.sent) return;
+  if (ov.inflight) { ov.again = true; return; }   // one call at a time; the newest state goes next
+  ov.sent = s; ov.inflight = true;
+  shellApi.overlay(st).then(function (want) {
+    ov.inflight = false;
+    (Array.isArray(want) ? want : []).forEach(ovDraw);
+    if (ov.again) { ov.again = false; ovSend(); }
+  }, function () { ov.inflight = false; ov.sent = ""; });
+}
+function ovPump(now) { ovSend(); ov.next = now + (ov.busy ? 40 : 200); }
+function ovDraw(key) {   // once per picture: both tile sizes, with the tilted and bobbed variants
+  var src = ov.src[key];
+  if (!src || ov.drawn[key]) return;
+  ov.drawn[key] = 1;
+  function done(img) {
+    try {
+      var d = { kind: img ? "photo" : "initials", sizes: OV_SIZES.map(function (z) { return ovStrip(z[0], z[1], img, src); }) };
+      shellApi.overlay_pic(key, d).catch(function () {});
+    } catch (_) {}
+  }
+  if (!src.url) { done(null); return; }
+  var im = new Image();
+  im.onload = function () { done(im); };
+  im.onerror = function () { src.letter = "?"; src.bg = "#3a2a10"; src.fg = "#ffd391"; done(null); };
+  im.src = src.url;
+}
+function ovStrip(w, h, img, src) {
+  var tilts = img ? [-1, 0, 1] : [0], dys = [0, 1], n = tilts.length * dys.length;
+  var c = document.createElement("canvas"); c.width = w * n; c.height = h;
+  var g = c.getContext("2d"), i = 0;
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+  tilts.forEach(function (t) { dys.forEach(function (dy) { ovPaint(g, i++ * w, w, h, img, src, t, dy); }); });
+  return { w: w, h: h, tilts: tilts, dys: dys, rgba: ovB64(g.getImageData(0, 0, w * n, h).data) };
+}
+function ovPaint(g, ox, w, h, img, src, tilt, dy) {
+  g.save();
+  g.beginPath(); g.rect(ox, 0, w, h); g.clip();
+  g.fillStyle = img ? "#2a1d0b" : src.bg; g.fillRect(ox, 0, w, h);
+  if (img) {
+    var k = Math.max(w / img.naturalWidth, h / img.naturalHeight), dw = img.naturalWidth * k, dh = img.naturalHeight * k;
+    var x = ox + (w - dw) / 2, y = (h - dh) * 0.18;   // cover, framed like the app's tiles (center 18%)
+    g.drawImage(img, x, y, dw, dh);                   // underlay: no empty corners when the head turns
+    if (tilt || dy) {   // the head turns about the chin and bobs down; the tile frame never moves
+      var cx = ox + w / 2, cy = h * 0.85, z = tilt ? 1.03 : 1;
+      g.translate(cx, cy + dy); g.rotate(tilt * Math.PI / 180); g.scale(z, z); g.translate(-cx, -cy);
+      g.drawImage(img, x, y, dw, dh);
+    }
+  } else {
+    g.fillStyle = src.fg; g.textAlign = "center"; g.textBaseline = "middle";
+    g.font = "700 " + Math.round(h * 0.44) + "px Consolas, ui-monospace, monospace";
+    g.fillText(src.letter, ox + w / 2, h / 2 + 1 + dy);
+  }
+  g.restore();
+}
+function ovB64(px) { var s = "", u = new Uint8Array(px.buffer); for (var i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
 
 /* ================================================================ SETTINGS WINDOW */
 var setSec = "voice", devices = { input: [], output: [], labels: false }, micTest = null, meterRaf = 0;
@@ -2917,8 +3139,17 @@ function secDisplay() {
   var h = "<h2>Display</h2>";
   h += sRow("Look", '<div class="seg" id="lookSeg"><button data-look="hud"' + (classic ? "" : ' class="on"') + '>Disnuts HUD</button><button data-look="classic"' + (classic ? ' class="on"' : "") + ">Classic look</button></div>",
     "Classic look is the earlier Hot Lunch design. Switching reloads the window; voice rejoins by itself.");
+  if (shellApi && shellApi.overlay) {
+    h += "<h3>In-game overlay</h3>" + sRow("Show talking portraits over games", cChk("overlay.on"),
+      "Small portraits of the people in your voice channel, in a corner of your screen. Each lights up while that person talks. " +
+      "It shows over borderless and windowed games, but not exclusive fullscreen games (Windows doesn't allow it there). Hidden while Disnuts is in front.", "overlay.on");
+    h += sRow("Corner", cSel("overlay.corner", [["tl", "Top left"], ["tr", "Top right"], ["bl", "Bottom left"], ["br", "Bottom right"]]), "", "overlay.corner");
+    h += sRow("Who shows", cSel("overlay.show", [["all", "Everyone in voice"], ["talk", "Only people talking"]]),
+      "Only people talking: a portrait goes away 2 seconds after that person stops.", "overlay.show");
+  }
   if (shellApi) h += "<h3>Windows app</h3>" + sRow("Start with Windows", '<label class="tg"><input type="checkbox" id="autoTog"><span></span></label>',
-    "Opens Disnuts in the tray when you sign in to Windows. Close it with \u00d7 and it stays in the tray; Quit is in the tray menu.");
+    "Opens Disnuts in the tray when you sign in to Windows. " + (shellApi.close_quits   // 1.0.3 and older: \u00d7 hides to the tray
+      ? "Closing the window with \u00d7 quits Disnuts." : "Close it with \u00d7 and it stays in the tray; Quit is in the tray menu."));
   return h;
 }
 $("setBody").addEventListener("click", function (e) {
@@ -2934,7 +3165,7 @@ function secPerf() {
   var h = "<h2>Performance</h2>";
   h += '<p class="snote" id="perfUse">Disnuts is using: measuring…</p>';
   h += sRow("Open streams at full quality right away", cChk("perf.autoOpen"), "Off: a stream shows as a small, slow preview until you click Watch stream. Saves your graphics card for your game.", "perf.autoOpen");
-  h += sRow("Keep streams playing in the background", cChk("perf.keepPlaying"), "Off: streams pause while your game has focus or Disnuts is minimised (voice keeps going). Pin a single stream instead with its PIN button.", "perf.keepPlaying");
+  h += sRow("Keep streams playing in the background", cChk("perf.keepPlaying"), "Off: the stream picture pauses while your game has focus or Disnuts is minimised (voice and the stream's sound keep going). Pin a single stream instead with its PIN button.", "perf.keepPlaying");
   h += sRow("Messages kept in memory", cSel("perf.history", [[150, "150 per channel"], [300, "300 per channel"], [600, "600 per channel"]]), "Older messages load again when you scroll up.", "perf.history");
   h += '<p class="snote">Screen share encoding: ' + (hwH264 ? "graphics card (H.264)" : hwH264 === false ? "processor (no hardware H.264 encoder found)" : "checking…") +
     ". While Disnuts is in the background it stops animations and screen updates and keeps only voice and notifications.</p>";
@@ -3390,7 +3621,7 @@ function renderMembers() {
       if (profileOf(m.name).status) st += " · " + profileOf(m.name).status;
       h += '<div class="mem' + (gi ? " off" : "") + (v ? " invoice" : "") + '" data-card="' + esc(m.name) + '" tabindex="0" role="button" title="' + esc(dn(m.name)) + ': volume, mute for me">' +
         avHTML(m.name, "", ' data-talkname="' + esc(m.name) + '"') + '<div><div class="n" style="--nc:' + nameColor(m.name) + '">' + esc(dn(m.name)) +
-        (m.name === ME.name ? " (you)" : "") + '</div><div class="s">' + esc(st) + "</div></div>" + (v && !v.mic ? '<span class="mflag" title="Muted">' + I.micOff + "</span>" : "") + "</div>";
+        (m.name === ME.name ? " (you)" : "") + '</div><div class="s">' + esc(st) + "</div></div>" + (v && flagTip(v) ? '<span class="mflag" title="' + flagTip(v) + '">' + (v.deaf ? I.headOff : I.micOff) + "</span>" : "") + "</div>";
     });
   });
   $("memList").innerHTML = h;
@@ -3565,8 +3796,14 @@ $("pwChangeBtn").addEventListener("click", changePassword);
 $("logoutBtn").addEventListener("click", logout);
 
 /* ---- mobile nav + keys ---- */
-function closeNav() { $("app").classList.remove("nav"); }
-$("menuBtn").addEventListener("click", function () { $("app").classList.toggle("nav"); });
+function closeNav() { $("app").classList.remove("nav"); closePeople(); }
+/* People (the right column) slides in from the right when the window is too narrow to keep it open */
+function closePeople() { $("app").classList.remove("people"); $("peopleBtn").setAttribute("aria-expanded", "false"); }
+$("menuBtn").addEventListener("click", function () { closePeople(); $("app").classList.toggle("nav"); });
+$("peopleBtn").addEventListener("click", function () {
+  $("app").classList.remove("nav");
+  this.setAttribute("aria-expanded", String($("app").classList.toggle("people")));
+});
 $("navScrim").addEventListener("click", closeNav);
 document.addEventListener("keydown", function (e) {
   if (e.key === "Escape" && !capturing && !e.shiftKey) { closeDlg(); closeNav(); $("acctMenu").hidden = true; $("pmenu").hidden = true; closeShareStep(); }

@@ -52,16 +52,18 @@ class HangoutState:
 
 
 class Peer:
-    __slots__ = ("id", "ws", "user_id", "name", "mic", "sharing", "screen_stream", "room", "viewers")
+    __slots__ = ("id", "ws", "user_id", "name", "mic", "deaf", "muted", "sharing", "screen_stream", "room", "viewers")
 
     def __init__(self, ws, user_id, name, room="squad"):
         self.id = secrets.token_hex(6)
         self.ws, self.user_id, self.name, self.room = ws, user_id, name, room
         self.mic, self.sharing, self.screen_stream = True, False, None
+        self.deaf = False   # deafened (pages before 1.0.4 never say: False)
+        self.muted = None   # muted on purpose, vs mic off because there's no mic (None: the page didn't say)
         self.viewers = 0   # how many people watch this peer's share (the sharer counts and reports it)
 
     def info(self):
-        return {"id": self.id, "name": self.name, "mic": self.mic, "sharing": self.sharing,
+        return {"id": self.id, "name": self.name, "mic": self.mic, "deaf": self.deaf, "muted": self.muted, "sharing": self.sharing,
                 "screen_stream": self.screen_stream, "viewers": self.viewers}
 
 
@@ -110,9 +112,9 @@ async def make_session(request):
 
 
 def voice_msg(app) -> dict:
-    """Who is in which voice channel (for the web app's channel list): names, room and mic/share flags only."""
+    """Who is in which voice channel (for the web app's channel list): names, room and mic/deafen/share flags only."""
     return {"type": "voice", "max": MAX_VOICE,
-            "peers": [{"name": p.name, "mic": p.mic, "sharing": p.sharing, "room": p.room}
+            "peers": [{"name": p.name, "mic": p.mic, "deaf": p.deaf, "muted": p.muted, "sharing": p.sharing, "room": p.room}
                       for p in app[HANGOUT_KEY].peers.values()]}
 
 
@@ -190,6 +192,9 @@ async def ws_handler(request):
                     await _send(target, {"type": "signal", "from": peer.id, "data": data["data"]})
             elif kind == "state":
                 peer.mic = bool(data.get("mic", peer.mic))
+                peer.deaf = bool(data.get("deaf", peer.deaf))
+                if "muted" in data:
+                    peer.muted = bool(data["muted"])
                 peer.sharing = bool(data.get("sharing", peer.sharing))
                 ss = data.get("screen_stream")
                 peer.screen_stream = str(ss)[:100] if ss and peer.sharing else None

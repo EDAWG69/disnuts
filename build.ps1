@@ -47,10 +47,14 @@ $version = (& $py -c "import disnuts; print(disnuts.__version__)").Trim()
 New-Item -ItemType Directory -Force dist | Out-Null
 
 if ($PyInstaller) {
+    # Unpack under %LOCALAPPDATA%\Disnuts\run, not %TEMP%: Temp cleanups (Storage Sense, cleaners, antivirus
+    # installers) delete a running exe's unpacked files and it loses its portraits, sounds and fonts until restarted.
     & $py -m PyInstaller --noconfirm --clean --onefile --console --name disnuts `
+        --runtime-tmpdir "%LOCALAPPDATA%\Disnuts\run" `
         --distpath dist --workpath build --specpath build `
         --add-data "$PSScriptRoot\disnuts\hangout.html;disnuts" `
         --add-data "$PSScriptRoot\disnuts\web;disnuts\web" `
+        --add-data "$PSScriptRoot\disnuts\overlay_assets;disnuts\overlay_assets" `
         --add-data "$PSScriptRoot\disnuts\disnuts.ico;disnuts" `
         --icon "$PSScriptRoot\disnuts\disnuts-file.ico" `
         --collect-all webview --hidden-import clr `
@@ -60,10 +64,12 @@ if ($PyInstaller) {
 } else {
     $nv = $version + '.0'
     & $py -m nuitka --onefile --assume-yes-for-downloads --remove-output `
+        --onefile-tempdir-spec="{CACHE_DIR}\Disnuts\run\{PID}_{TIME}" `
         --output-dir=build\nuitka --output-filename=disnuts.exe `
         --include-package=disnuts `
         --include-data-files="$PSScriptRoot\disnuts\hangout.html=disnuts\hangout.html" `
         --include-data-dir="$PSScriptRoot\disnuts\web=disnuts\web" `
+        --include-data-dir="$PSScriptRoot\disnuts\overlay_assets=disnuts\overlay_assets" `
         --include-data-files="$dll=disnuts\wireguard.dll" `
         --include-data-files="$PSScriptRoot\disnuts\disnuts.ico=disnuts\disnuts.ico" `
         --enable-plugin=pywebview `
