@@ -44,3 +44,8 @@ def test_visible_text_is_plain():
     assert '" invited you to Disnuts"' in SCRIPT
     for w in ("code", "key", "vpn", "wireguard", "network", "admin"):
         assert not re.search(r"\b" + w + r"\b", text.lower())
+
+
+def test_download_waits_for_a_real_click():
+    """Browsers refuse a copy without a click, so a download that starts by itself installs an app with no invite."""
+    assert ".click()" not in SCRIPT and "setTimeout" not in SCRIPT

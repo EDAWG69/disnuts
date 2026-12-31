@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-RyhX6LJ4K//MbaQgBtBVZ44VJpcW8E3vAHRYnHXcEV8='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ktlkHwIXzow4Hm+VQhaEGF20srxbslPIGMz3Vh8RHFA='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>You're invited to Disnuts</title>
 <!--
   The invite rides in the #fragment, which browsers never send to any server. This page makes no
@@ -66,13 +66,13 @@ h1{font-size:19px;font-weight:600;margin:0 0 16px}
   }
   var get = document.getElementById("get");
   get.addEventListener("click", copy);
-  // One click from the invite email: the download starts by itself (the button is there if it didn't).
-  // Only once: the invite was just wiped from the address bar, so a reload doesn't download again.
-  if (code) {
+  // Browsers only let a page copy during a real click, so the download waits for one: that click
+  // copies the invite and starts the download. Starting it by itself left the app with no invite.
+  get.addEventListener("click", function () {
+    if (!code) return;
     get.textContent = "Download again";
     document.getElementById("then").textContent = "Your download has started. Open DisnutsSetup.exe when it finishes.";
-    setTimeout(function () { get.click(); }, 300);
-  }
+  });
   // Who sent it: the name is inside the invite, read right here.
   function shown(f) {
     if (typeof f === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(f)) document.getElementById("who").textContent = f + " invited you to Disnuts";
